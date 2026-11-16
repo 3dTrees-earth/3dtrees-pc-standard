@@ -64,3 +64,10 @@ REASONS += [
      "fix 7: waveform formats are written (packets dropped, recorded); removing an extra-bytes attribute works "
      "(1.2.1 stopped)"),
 ]
+# fix 8: exact statistics
+REASONS += [
+    (r".", r"/(dimensions|attribute_stats)\[\d+\]/(median|distinct)$|\(keys\)|global_attribute_stats",
+     "fix 8 (3DT-2438/1962): exact median/distinct at any point count (1.2.1: null above 1e7), new keys q05, q95, "
+     "statistics_method; collection statistics with min/max/median/q05/q95/distinct"),
+    (r".", r"crs_epsg_values", "fix 8: crs_epsg_values are integers, null for none (1.2.1: strings when one file had no CRS)"),
+]

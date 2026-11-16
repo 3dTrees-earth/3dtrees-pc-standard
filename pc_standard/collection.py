@@ -186,8 +186,8 @@ def run_collection(f: str, output_folder: str, approx_lon, approx_lat, res: Reso
     crs_list = [fi["crs"] for fi in files_info]
     # sapply(crs_list, function(x) x$epsg): NA crs give NA_character_, which turns
     # the whole vector into character ("32632") when mixed with codes
-    epsg_kind = "chr" if any(c.is_na for c in crs_list) else "int"
-    crs_epsg = [None if c.epsg is None else (str(c.epsg) if epsg_kind == "chr" else c.epsg) for c in crs_list]
+    epsg_kind = "int"  # 1.3.0: always integers, null for "none" (1.2.1 turned them into strings)
+    crs_epsg = [c.epsg for c in crs_list]
     unique_epsg = list(dict.fromkeys(crs_epsg))
     labels = [c.label() for c in crs_list]
     homogeneous_crs = len(set(labels)) == 1
@@ -348,9 +348,36 @@ def run_collection(f: str, output_folder: str, approx_lon, approx_lat, res: Reso
             mean = None if s1 is None else s1 / N
             var = None if (s2 is None or mean is None) else (s2 / N) - mean * mean
             sd = None if var is None or var < 0 else math.sqrt(var)
+        # 1.3.0: exact collection statistics from the merged counting tables of all files
+        from .stats import ColumnStats
+        kinds = [fi["stats"].by_name[a].kind for fi in files_info if a in fi["stats"].by_name]
+        cs = ColumnStats(a, kinds[0] if kinds else "dbl", 0)
+        mins_, maxs_ = [], []
+        for fi in files_info:
+            c_ = fi["stats"].by_name.get(a)
+            if c_ is None:
+                continue
+            cs.merge_from(c_)
+            if c_.mn is not None:
+                mins_.append(c_.mn)
+                maxs_.append(c_.mx)
+        num = cs.kind in ("int", "dbl")
+        med = None
+        if num and not cs.spilled and cs.vals.size:
+            n_ = int(cs.cnts.sum())
+            half = (n_ + 1) // 2
+            med = float(cs._value_at(half - 1)) if n_ % 2 else \
+                (float(cs._value_at(half - 1)) + float(cs._value_at(half))) / 2
         gstats.append(RList.named([("name", RVec("chr", [a])), ("n_total", RVec("dbl", [N])),
                                    ("mean", RVec("dbl", [mean])), ("variance", RVec("dbl", [var])),
-                                   ("stddev", RVec("dbl", [sd]))]))
+                                   ("stddev", RVec("dbl", [sd])),
+                                   ("minimum", RVec("dbl", [float(min(mins_)) if mins_ else None])),
+                                   ("maximum", RVec("dbl", [float(max(maxs_)) if maxs_ else None])),
+                                   ("median", RVec("dbl", [med])),
+                                   ("q05", RVec("dbl", [cs.quantile7(0.05) if num else None])),
+                                   ("q95", RVec("dbl", [cs.quantile7(0.95) if num else None])),
+                                   ("distinct", RVec("int", [None if cs.spilled else int(cs.vals.size)])),
+                                   ("statistics_method", RVec("chr", [cs.method()]))]))
 
     # JSON
     files_json = []

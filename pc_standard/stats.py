@@ -20,14 +20,15 @@ import numpy as np
 from .lasio import INT_NA
 from .rjson import RList, RVec
 
-EXACT_SUMMARY_LIMIT = 10_000_000
+EXACT_SUMMARY_LIMIT = 10_000_000  # 1.2.1 only
+DISTINCT_CAP = 50_000_000  # distinct values per attribute kept in the counting table
 _I32_MAX = 2147483647
 _I32_MIN = -2147483647  # R_INT_MIN; -2^31 is NA
 
 
 class ColumnStats:
     __slots__ = ("name", "kind", "count", "nulls", "mn", "mx", "isum", "lsum", "lsumsq",
-                 "keep", "parts", "known_total")
+                 "keep", "parts", "known_total", "_vals", "_cnts", "spilled", "runs", "run_size")
 
     def __init__(self, name: str, kind: str, known_total: int):
         self.name = name
@@ -40,8 +41,87 @@ class ColumnStats:
         self.lsum = np.longdouble(0)
         self.lsumsq = np.longdouble(0)
         self.known_total = known_total
-        self.keep = known_total <= EXACT_SUMMARY_LIMIT
+        self.keep = False  # 1.3.0: exact statistics come from the counting table at any size
         self.parts: list[np.ndarray] = []
+        self._vals = np.empty(0)
+        self._cnts = np.empty(0, dtype=np.int64)
+        self.spilled = False
+        self.runs: list = []  # sorted (values, counts) runs, merged lazily
+        self.run_size = 0
+
+    # -- exact counting of the stored values (merged across chunks and files) -------------
+    def _count(self, v: np.ndarray) -> None:
+        if self.spilled or v.size == 0:
+            return
+        u, c = np.unique(v, return_counts=True)
+        self._add_run(u, c.astype(np.int64))
+
+    def _add_run(self, u, c) -> None:
+        self.runs.append((u, c))
+        self.run_size += u.size
+        if self.run_size > DISTINCT_CAP:
+            self._compact()
+            if self._vals.size > DISTINCT_CAP:
+                self.spilled = True
+                self._vals = np.empty(0)
+                self._cnts = np.empty(0, dtype=np.int64)
+                self.runs = []
+                self.run_size = 0
+        elif len(self.runs) >= 16:
+            self._compact()
+
+    def _compact(self) -> None:
+        if not self.runs:
+            return
+        parts_v = [self._vals] + [r[0] for r in self.runs] if self._vals.size else [r[0] for r in self.runs]
+        parts_c = [self._cnts] + [r[1] for r in self.runs] if self._vals.size else [r[1] for r in self.runs]
+        dt = np.result_type(*parts_v)
+        allv = np.concatenate([p.astype(dt, copy=False) for p in parts_v])
+        allc = np.concatenate(parts_c)
+        order = np.argsort(allv, kind="stable")
+        allv = allv[order]
+        allc = allc[order]
+        starts = np.flatnonzero(np.concatenate([[True], allv[1:] != allv[:-1]]))
+        self._vals = allv[starts]
+        self._cnts = np.add.reduceat(allc, starts)
+        self.runs = []
+        self.run_size = self._vals.size
+
+    @property
+    def vals(self):
+        self._compact()
+        return self._vals
+
+    @property
+    def cnts(self):
+        self._compact()
+        return self._cnts
+
+    def merge_from(self, other: "ColumnStats") -> None:
+        """Add the counting table of another file (collection statistics)."""
+        if other.spilled:
+            self.spilled = True
+        elif not self.spilled and other.vals.size:
+            self._add_run(other.vals, other.cnts)
+
+    def _value_at(self, rank: int):
+        cum = np.cumsum(self.cnts)
+        return self.vals[int(np.searchsorted(cum, rank + 1))]
+
+    def quantile7(self, p: float):
+        """R quantile(type = 7) from the counting table."""
+        n = int(self.cnts.sum())
+        if n == 0 or self.spilled:
+            return None
+        h = (n - 1) * p
+        lo = math.floor(h)
+        hi = math.ceil(h)
+        xlo = float(self._value_at(lo))
+        xhi = float(self._value_at(hi))
+        if hi == lo or xhi == xlo:
+            return xlo
+        w = h - lo
+        return (1 - w) * xlo + w * xhi
 
     def add(self, v: np.ndarray) -> None:
         n = v.shape[0]
@@ -49,8 +129,7 @@ class ColumnStats:
             return
         self.count += n
         if self.kind == "lgl":
-            if self.keep:
-                self.parts.append(v)
+            self._count(v.astype(np.int8))
             return
         if self.kind == "int":
             na = v == INT_NA
@@ -72,8 +151,7 @@ class ColumnStats:
                     sq = vv.astype(np.float64)
                     sq = sq * sq
                     self.lsumsq = _seq_sum(self.lsumsq, sq)
-            if self.keep:
-                self.parts.append(vv)
+            self._count(vv)
             return
         na = np.isnan(v)
         nn = int(na.sum())
@@ -85,8 +163,7 @@ class ColumnStats:
             self.mx = m2 if self.mx is None else max(self.mx, m2)
             self.lsum = _seq_sum(self.lsum, vv)
             self.lsumsq = _seq_sum(self.lsumsq, vv * vv)
-        if self.keep:
-            self.parts.append(vv)
+        self._count(vv)
 
     # ------------------------------------------------------------------
     def result(self) -> dict:
@@ -94,13 +171,8 @@ class ColumnStats:
         cnt = self.count
         nulls = self.nulls
         non_na = cnt - nulls
-        exact = cnt <= EXACT_SUMMARY_LIMIT
-        allv = None
-        if exact:
-            allv = np.concatenate(self.parts) if self.parts else np.empty(0)
-        distinct = None
-        if exact:
-            distinct = int(np.unique(allv).size) if allv.size else 0
+        exact = not self.spilled
+        distinct = int(self.vals.size) if exact else None
         is_num = self.kind in ("int", "dbl")
         has_num = is_num and non_na > 0
         res = {"count": ("int", cnt), "nulls": ("int", nulls), "distinct": ("int", distinct)}
@@ -127,8 +199,14 @@ class ColumnStats:
         sosv = float(self.lsumsq)
         av = sov_d / non_na
         med = ("dbl", None)
-        if exact:
-            med = _r_median(allv, self.kind)
+        if exact and self.vals.size:
+            n_ = int(self.cnts.sum())
+            half = (n_ + 1) // 2
+            if n_ % 2 == 1:
+                v_ = self._value_at(half - 1)
+                med = ("int", int(v_)) if self.kind == "int" else ("dbl", float(v_))
+            else:
+                med = _r_median(np.array([self._value_at(half - 1), self._value_at(half)]), self.kind)
         sdv = None
         if non_na > 1:
             with np.errstate(invalid="ignore"):
@@ -143,7 +221,18 @@ class ColumnStats:
         keys = ["count", "nulls", "distinct", "minimum", "maximum", "average", "median", "stddev",
                 "sumofvals", "sumofsqvals", "n"]
         items = [RVec("chr", [self.name])] + [RVec(r[k][0], [r[k][1]]) for k in keys]
-        return RList(items, ["name"] + keys)
+        num = self.kind in ("int", "dbl")
+        q05 = self.quantile7(0.05) if num else None
+        q95 = self.quantile7(0.95) if num else None
+        items += [RVec("dbl", [q05]), RVec("dbl", [q95]), RVec("chr", [self.method()])]
+        return RList(items, ["name"] + keys + ["q05", "q95", "statistics_method"])
+
+    def method(self) -> str:
+        if self.spilled:
+            return (f"exact count/min/max/mean/sd; more than {DISTINCT_CAP} distinct values, so median, "
+                    f"q05, q95 and distinct were not computed")
+        return ("exact: counting table of the stored values merged over all chunks; median as R median(), "
+                "q05/q95 as R quantile(type = 7)")
 
 
 def _seq_sum(acc: np.longdouble, v: np.ndarray) -> np.longdouble:

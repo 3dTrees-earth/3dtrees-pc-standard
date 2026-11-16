@@ -503,9 +503,12 @@ def _verify_and_stats(hdr, out_hdr, conv, keep_ints, scale, offset, wkt_out, res
     maxs = [-math.inf] * 3
     worst = 0.0
     cp = res.chunk_points(max(hdr.record_length, out_hdr.record_length))
-    it_in = iter_decoded(hdr, cp)
+    # two streams at once (input and written file): half-size chunks and one chunk of
+    # read-ahead each, so pass C holds about as much as pass A
+    cp = max(250_000, cp // 2)
+    it_in = iter_decoded(hdr, cp, prefetch=1)
     count = 0
-    for raw_o, cols_o in iter_decoded(out_hdr, cp):
+    for raw_o, cols_o in iter_decoded(out_hdr, cp, prefetch=1):
         raw_i, cols_i = next(it_in)
         count += raw_o.shape[0]
         stats_post.add_chunk(cols_o, pool)

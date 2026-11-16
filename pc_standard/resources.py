@@ -73,7 +73,7 @@ class Resources:
         per_point = record_length * 3 + 25 * 8 * 3
         budget = self.memory_mb * 1024 * 1024 // 8
         n = budget // per_point
-        return int(min(8_000_000, max(250_000, n)))
+        return int(min(4_000_000, max(250_000, n)))
 
 
 class StepTimer:

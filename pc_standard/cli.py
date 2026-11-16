@@ -66,6 +66,12 @@ def build_parser() -> argparse.ArgumentParser:
                    help="Deprecated. Approximate collection longitude in EPSG:4326. Use --approx-location instead.")
     p.add_argument("--approx-lat", "--approx_lat", dest="approx_lat", type=float, required=False,
                    help="Deprecated. Approximate collection latitude in EPSG:4326. Use --approx-location instead.")
+    p.add_argument("--source-crs", "--source_crs", dest="source_crs", type=str, required=False, default=None,
+                   help="CRS of the input coordinates: an EPSG code, a WKT string, or 'local'.")
+    p.add_argument("--source-crs-origin", "--source_crs_origin", dest="source_crs_origin", type=str,
+                   required=False, default="detected", choices=["detected", "uploader"],
+                   help="'uploader' (confirmed by the uploader, overrides the file CRS) or 'detected' "
+                        "(found by a preflight check, only used when the file names no usable CRS).")
     return p
 
 
@@ -98,11 +104,13 @@ def main(argv=None) -> int:
         if args.method == "single_file":
             from .single import run_single
 
-            run_single(args.dataset_path, args.output_dir, args.min_density, rem, RLogger(), res)
+            run_single(args.dataset_path, args.output_dir, args.min_density, rem, RLogger(), res,
+                       source_crs=args.source_crs, source_crs_origin=args.source_crs_origin)
         elif args.method == "collection":
             from .collection import run_collection
 
-            run_collection(args.dataset_path, args.output_dir, args.approx_lon, args.approx_lat, res)
+            run_collection(args.dataset_path, args.output_dir, args.approx_lon, args.approx_lat, res,
+                           source_crs=args.source_crs, source_crs_origin=args.source_crs_origin)
         else:
             sys.stderr.write("Error: Method not recognized. Use 'single_file' or 'collection'\nExecution halted\n")
             return 1

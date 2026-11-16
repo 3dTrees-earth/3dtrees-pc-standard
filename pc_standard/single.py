@@ -54,10 +54,14 @@ def _check_scale(s: float) -> bool:
 
 
 def run_single(f: str, output_folder: str, min_density: int, removeable_attributes, log: RLogger,
-               res: Resources) -> None:
+               res: Resources, source_crs: str | None = None, source_crs_origin: str = "detected") -> None:
     from .validate import Rejected, check_input
 
-    check_input(f)  # 1.3.0: reject unusable input before anything is written
+    hdr0 = check_input(f)  # 1.3.0: reject unusable input before anything is written
+    if source_crs:
+        from . import crsread as _cr
+        # validate the source CRS before anything is written
+        _cr.resolve(None, source_crs, source_crs_origin, hdr0.mins, hdr0.maxs)
     fname = os.path.basename(f)
     import re
     fname = re.sub(r"\.las$|\.laz$", "", fname, count=1)
@@ -77,7 +81,7 @@ def run_single(f: str, output_folder: str, min_density: int, removeable_attribut
     log.to_file(log_path)
     try:
         _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_tmp_path, min_density,
-                         removeable_attributes, log, res)
+                         removeable_attributes, log, res, source_crs, source_crs_origin)
     except Rejected:
         for p in (log_path, metadata_tmp_path, metadata_path, os.path.join(output_folder, fname + ".laz"),
                   os.path.join(output_folder, fname + "_convex_hull_wgs84.GeoJSON")):
@@ -87,7 +91,7 @@ def run_single(f: str, output_folder: str, min_density: int, removeable_attribut
 
 
 def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_tmp_path, min_density,
-                     removeable_attributes, log, res):
+                     removeable_attributes, log, res, source_crs=None, source_crs_origin="detected"):
     from .validate import Rejected
     log.info(f"Attempting to read file directly: {f}")
     log.info(f"File size: {os.path.getsize(f)} bytes")
@@ -112,6 +116,9 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
             for p in crs_problems:
                 log.warn(f"CRS {crs_info.name} not usable: {p}")
             crs_info = None
+    crs_info, crs_notes = crsread.resolve(crs_info, source_crs, source_crs_origin, hdr.mins, hdr.maxs)
+    for n_ in crs_notes:
+        log.warn(n_)
     if crs_info is not None:
         full = crs_info.to_sf_crs()
         crs_in = geo.Crs(full.input, full.wkt, full.epsg, crs_info.horizontal)
@@ -249,7 +256,8 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
 
     shift = None
     crs_out = crs_in
-    if crs_info is not None and is_transformable and (crs_121.is_na or crs_info.repairs):
+    if crs_info is not None and is_transformable and (crs_121.is_na or crs_info.repairs
+                                                      or crs_info.source.startswith("source_crs")):
         # the CRS was found where 1.2.1 did not look (or repaired): write it into the header
         if hdr.version_minor >= 4 or not (crs_info.epsg and crs_info.horizontal.is_projected):
             rh.set_wkt(crs_info.crs.to_wkt("WKT1_GDAL"))

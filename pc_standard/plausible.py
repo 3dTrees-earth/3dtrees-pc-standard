@@ -76,7 +76,7 @@ def check(crs, mins, maxs) -> list[str]:
         inside = inside_lon & (lat >= s) & (lat <= n)
         if not np.all(inside):
             problems.append(f"The data (centre {lon[0]:.4f}, {lat[0]:.4f}) lie outside the area of use of "
-                            f"{crs.name} ({aou.name}).")
+                            f"{crs.name} ({aou.name.split(':')[0].rstrip('.')}).")
     on_land = any(geo.point_on_land(float(a), float(b), "ne_10m_land.shp") for a, b in zip(lon, lat)) or \
         any(geo.point_on_land(float(a), float(b), "ne_10m_minor_islands.shp") for a, b in zip(lon, lat))
     if not on_land:

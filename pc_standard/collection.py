@@ -143,7 +143,8 @@ def is_valid_wgs84_point(lon, lat) -> bool:
     return math.isfinite(lon) and math.isfinite(lat) and -180 <= lon <= 180 and -90 <= lat <= 90
 
 
-def run_collection(f: str, output_folder: str, approx_lon, approx_lat, res: Resources) -> None:
+def run_collection(f: str, output_folder: str, approx_lon, approx_lat, res: Resources,
+                   source_crs: str | None = None, source_crs_origin: str = "detected") -> None:
     files = list_las_files(f)
     files_info = []
     for i, file in enumerate(files, start=1):
@@ -161,6 +162,7 @@ def run_collection(f: str, output_folder: str, approx_lon, approx_lat, res: Reso
             from . import plausible
             if plausible.check(_ci.horizontal, hdr.mins, hdr.maxs):
                 _ci = None
+        _ci, _notes = crsread.resolve(_ci, source_crs, source_crs_origin, hdr.mins, hdr.maxs)
         if _ci is not None:
             _full = _ci.to_sf_crs()
             crs = geo.Crs(_full.input, _full.wkt, _full.epsg, _ci.horizontal)

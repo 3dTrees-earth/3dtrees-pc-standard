@@ -330,3 +330,71 @@ def read_crs(hdr) -> CrsInfo | None:
         repairs.append(f"Took the CRS from the GeoTIFF citation \"{txt}\".")
         return _finish("file_citation", pyproj.CRS.from_epsg(code), repairs, txt)
     return ud_info  # a user-defined projection that could not be identified, or None
+
+
+def parse_source_crs(value: str, origin: str):
+    """--source-crs: an EPSG code ("25832", "EPSG:25832"), a WKT string, or "local".
+
+    Returns (CrsInfo | None, is_local).  Raises ValueError for text that is no CRS."""
+    pyproj = _pyproj()
+    v = (value or "").strip()
+    source = f"source_crs_{origin}"
+    if v.lower() == "local":
+        return None, True
+    repairs: list = []
+    if re.fullmatch(r"(?i)(epsg:)?\d+", v):
+        code = int(re.sub(r"(?i)epsg:", "", v))
+        try:
+            crs = pyproj.CRS.from_epsg(code)
+        except Exception as e:  # noqa: BLE001
+            raise ValueError(f"EPSG:{code} is not a known CRS") from e
+        return _finish(source, crs, repairs, f"EPSG:{code}"), False
+    crs = _parse_wkt(v, repairs)
+    if crs is None:
+        raise ValueError("it is neither an EPSG code, nor WKT, nor \"local\"")
+    return _finish(source, crs, repairs, v), False
+
+
+def resolve(file_info, source_value, origin, mins, maxs, log=None):
+    """Combine the file CRS with --source-crs.  Returns (CrsInfo | None, notes).
+
+    * a valid file CRS wins over a detected source CRS;
+    * an uploader-confirmed source CRS overrides the file CRS (recorded as override);
+    * a detected source CRS only fills a gap;
+    * a source CRS that fails the plausibility test stops the run (Rejected)."""
+    from . import plausible
+    from .validate import Rejected
+
+    notes: list = []
+    if not source_value:
+        return file_info, notes
+    if origin not in ("detected", "uploader"):
+        raise Rejected(f"--source-crs-origin must be \"detected\" or \"uploader\", not \"{origin}\".")
+    try:
+        src, is_local = parse_source_crs(source_value, origin)
+    except ValueError as e:
+        raise Rejected(f"The source CRS \"{source_value[:60]}\" cannot be used: {e}.") from e
+    if src is not None:
+        problems = plausible.check(src.horizontal, mins, maxs)
+        if problems:
+            raise Rejected(f"The {origin} source CRS {src.name} does not fit the data: {problems[0].rstrip('.')}.")
+    if origin == "uploader":
+        if file_info is not None:
+            notes.append(f"The uploader-confirmed source CRS ({'local' if is_local else src.name}) overrides the "
+                         f"file CRS {file_info.name}.")
+        else:
+            notes.append(f"Used the uploader-confirmed source CRS ({'local' if is_local else src.name}).")
+        if src is not None:
+            src.repairs = notes + src.repairs
+        return (None if is_local else src), notes
+    # detected: only fills a gap
+    if file_info is not None:
+        notes.append(f"The detected source CRS ({'local' if is_local else src.name}) was ignored: the file CRS "
+                     f"{file_info.name} is valid.")
+        return file_info, notes
+    if is_local:
+        notes.append("The detected source CRS says the coordinates are local.")
+        return None, notes
+    notes.append(f"Used the detected source CRS {src.name}; the file names no usable CRS.")
+    src.repairs = notes + src.repairs
+    return src, notes

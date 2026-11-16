@@ -33,3 +33,7 @@ REASONS += [
      "no usable CRS (no hull; 1.2.1 fallback until fix 5)"),
     (r"^m_mikro_invalid_crs$", r"log messages", "fix 3: the engineering CRS \"bad\" is reported as not usable by the plausibility test"),
 ]
+# fix 4: --source-crs
+REASONS += [
+    (r"^s_srccrs_", r".", "fix 4 (3DT-2611): new --source-crs/--source-crs-origin options (1.2.1 rejects them)"),
+]

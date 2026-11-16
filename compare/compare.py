@@ -64,7 +64,12 @@ def run_tool(tool: str, case: str, inp: str, method: str, outdir: str, metadir: 
     else:
         inner = "python -m pc_standard " + " ".join(shlex.quote(a) for a in args)
         image = PY_IMAGE
-    script = (f"{inner} > /meta/stdout.txt 2> /meta/stderr.txt; rc=$?; "
+    wrap = ("python3 -c 'import resource,subprocess,sys,time; t=time.time(); "
+            "r=subprocess.call(sys.argv[1], shell=True); "
+            "open(\"/meta/inner_wall.s\",\"w\").write(str(time.time()-t)); "
+            "open(\"/meta/maxrss.kb\",\"w\").write(str(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)); "
+            "sys.exit(r)' ")
+    script = (f"{wrap}{shlex.quote(inner + ' > /meta/stdout.txt 2> /meta/stderr.txt')}; rc=$?; "
               "cat /sys/fs/cgroup/memory.peak > /meta/memory.peak; "
               "grep usage_usec /sys/fs/cgroup/cpu.stat > /meta/cpu.stat; exit $rc")
     mem_mb = _mem_mb(memory)
@@ -75,13 +80,24 @@ def run_tool(tool: str, case: str, inp: str, method: str, outdir: str, metadir: 
            "-e", f"GALAXY_SLOTS={int(float(cpus))}", "-e", f"GALAXY_MEMORY_MB={mem_mb}",
            "-v", f"{indir}:/in:ro", "-v", f"{os.path.abspath(outdir)}:/out", "-v", f"{os.path.abspath(metadir)}:/meta",
            "-w", "/out", "--entrypoint", "bash", image, "-c", script]
+    _warm_cache(inp)
     t0 = time.time()
     p = sh(cmd)
     wall = time.time() - t0
     peak = _read_int(os.path.join(metadir, "memory.peak"))
     cpu = _read_cpu(os.path.join(metadir, "cpu.stat"))
-    info = {"rc": p.returncode, "wall_s": round(wall, 2), "cpu_s": round(cpu, 2) if cpu is not None else None,
-            "peak_mb": round(peak / 2**20, 1) if peak else None,
+    rss = _read_int(os.path.join(metadir, "maxrss.kb"))
+    try:
+        inner = float(open(os.path.join(metadir, "inner_wall.s")).read())
+    except (OSError, ValueError):
+        inner = None
+    wall_docker = wall
+    if inner is not None:
+        wall = inner  # tool run time inside the container (Docker start-up excluded)
+    info = {"rc": p.returncode, "wall_s": round(wall, 2), "docker_wall_s": round(wall_docker, 2),
+            "cpu_s": round(cpu, 2) if cpu is not None else None,
+            "peak_mb": round(rss / 1024, 1) if rss else None,
+            "cgroup_peak_mb": round(peak / 2**20, 1) if peak else None,
             "busy_cores": round(cpu / wall, 2) if cpu is not None and wall > 0 else None,
             "docker_stderr": p.stderr[-2000:]}
     try:
@@ -92,6 +108,16 @@ def run_tool(tool: str, case: str, inp: str, method: str, outdir: str, metadir: 
     with open(os.path.join(metadir, "run.json"), "w") as f:
         json.dump(info, f, indent=1)
     return info
+
+
+def _warm_cache(path: str) -> None:
+    """Read the input once so that both tools start with it in the page cache."""
+    files = [path] if os.path.isfile(path) else [os.path.join(path, f) for f in sorted(os.listdir(path))]
+    for f in files:
+        if os.path.isfile(f):
+            with open(f, "rb") as fh:
+                while fh.read(1 << 24):
+                    pass
 
 
 def _mem_mb(m: str) -> int:

@@ -104,6 +104,14 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
     n_total = hdr.point_count
     from . import crsread
     crs_info = crsread.read_crs(hdr)  # 1.3.0 CRS reader
+    crs_problems: list = []
+    if crs_info is not None:
+        from . import plausible
+        crs_problems = plausible.check(crs_info.horizontal, hdr.mins, hdr.maxs)
+        if crs_problems:
+            for p in crs_problems:
+                log.warn(f"CRS {crs_info.name} not usable: {p}")
+            crs_info = None
     if crs_info is not None:
         full = crs_info.to_sf_crs()
         crs_in = geo.Crs(full.input, full.wkt, full.epsg, crs_info.horizontal)
@@ -235,9 +243,7 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
     if move_nir:
         out_names = [nm for nm in out_names if nm != "NIR"] + ["NIRe"]
 
-    # land check of the bbox centroid.  In 1.2.1 this is a no-op:
-    # length(sf::st_within(centroid, land)) is the number of query points (1),
-    # not the number of matches, so the centroid is always "within land".
+    # land check: done by plausible.check() before (1.2.1's check never failed)
     if is_transformable:
         log.info("Centroid is within land area: TRUE")
 

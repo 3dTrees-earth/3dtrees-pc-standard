@@ -26,3 +26,10 @@ REASONS += [
     (r"^s_riegl_meter_angle_32630$", r".", "fix 2: \"Meter\" angle unit repaired to EPSG:32630; the hull is now in "
                                            "the right place and the CRS is written to the header"),
 ]
+# fix 3: plausibility
+REASONS += [
+    (r"^s_(ocean_32631|p1939_25832_on_local)$", r".",
+     "fix 3: CRS fails the plausibility test (at sea / local coordinates outside the area of use) and is treated as "
+     "no usable CRS (no hull; 1.2.1 fallback until fix 5)"),
+    (r"^m_mikro_invalid_crs$", r"log messages", "fix 3: the engineering CRS \"bad\" is reported as not usable by the plausibility test"),
+]

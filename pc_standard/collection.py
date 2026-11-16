@@ -158,6 +158,10 @@ def run_collection(f: str, output_folder: str, approx_lon, approx_lat, res: Reso
         from . import crsread
         _ci = crsread.read_crs(hdr)
         if _ci is not None:
+            from . import plausible
+            if plausible.check(_ci.horizontal, hdr.mins, hdr.maxs):
+                _ci = None
+        if _ci is not None:
             _full = _ci.to_sf_crs()
             crs = geo.Crs(_full.input, _full.wkt, _full.epsg, _ci.horizontal)
         else:

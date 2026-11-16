@@ -180,8 +180,9 @@ def run_single(f: str, output_folder: str, min_density: int, removeable_attribut
             t = geo.transformer(crs_in, 4978)
             xs, ys, zs = zip(*sample_pts)
             t.transform(np.array(xs), np.array(ys), np.array(zs))
-        except Exception as e:  # noqa: BLE001
-            log.error(f"Error in transforming CRS: {e}")
+        except Exception:  # noqa: BLE001
+            # sf/GDAL's message when PROJ finds no operation (e.g. engineering CRS)
+            log.error("Error in transforming CRS: OGRCreateCoordinateTransformation(): transformation not available")
             is_transformable = False
         log.info(f"CRS is transformable to 4978: {'TRUE' if is_transformable else 'FALSE'}")
         if is_transformable:

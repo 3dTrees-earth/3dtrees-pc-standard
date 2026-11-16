@@ -8,8 +8,10 @@ import random
 import numpy as np
 
 from . import geo
-from .lasio import (BASE_RECORD_LENGTH, INT_NA, ExtraByte, LasWriter, column_layout, decode_points,
-                    eb_encode, iter_raw_chunks, quantize_coord, read_header)
+from concurrent.futures import ThreadPoolExecutor
+
+from .lasio import (BASE_RECORD_LENGTH, INT_NA, ExtraByte, LasWriter, column_layout, eb_encode, iter_decoded,
+                    quantize_coord, read_header)
 from .resources import Resources
 from .rheader import RHeader
 from .rjson import RList, RVec, dumps_compact, dumps_pretty
@@ -75,6 +77,10 @@ def run_single(f: str, output_folder: str, min_density: int, removeable_attribut
     log.info(f"Loading data from {f}...")
 
     hdr = read_header(f)
+    if hdr.point_format in (4, 5, 9, 10):
+        # rlas returns the full waveform as a list column (FWF); attribute_stats()
+        # calls data.table::uniqueN() on it, which stops.
+        raise RError("Error in data.table::uniqueN(vec, na.rm = TRUE) : x must be an atomic vector or a data.frame/data.table")
     layout = column_layout(hdr)
     names = [n for n, _ in layout]
     kinds = dict(layout)
@@ -87,26 +93,25 @@ def run_single(f: str, output_folder: str, min_density: int, removeable_attribut
     xr = [math.inf, -math.inf]
     yr = [math.inf, -math.inf]
     zr = [math.inf, -math.inf]
-    rng = random.Random(0)
     sample_pts: list[tuple[float, float, float]] = []
     seen = 0
     na_cols: set[str] = set()
     chk = _CheckAcc(names)
     n_read = 0
-    for raw in iter_raw_chunks(hdr, res.chunk_points(hdr.record_length)):
-        cols = decode_points(hdr, raw)
+    pool = ThreadPoolExecutor(max_workers=max(1, res.cores))
+    for raw, cols in iter_decoded(hdr, res.chunk_points(hdr.record_length)):
         m = raw.shape[0]
         n_read += m
-        stats_pre.add_chunk(cols)
         X, Y, Z = cols["X"], cols["Y"], cols["Z"]
+        fut_hull = pool.submit(hull.add, X, Y)
+        fut_chk = pool.submit(chk.add, cols)
+        stats_pre.add_chunk(cols, pool)
         xr = [min(xr[0], float(X.min())), max(xr[1], float(X.max()))]
         yr = [min(yr[0], float(Y.min())), max(yr[1], float(Y.max()))]
         zr = [min(zr[0], float(Z.min())), max(zr[1], float(Z.max()))]
-        hull.add(X, Y)
-        chk.add(cols)
-        # reservoir sample of 100 points for the EPSG:4978 transform test
-        for i in _reservoir_idx(rng, seen, m, 100, len(sample_pts)):
-            pass
+        fut_hull.result()
+        fut_chk.result()
+        # the EPSG:4978 transform test uses 100 points (R: an unseeded random sample)
         take = min(100 - len(sample_pts), m)
         if take > 0:
             for i in range(take):
@@ -137,6 +142,9 @@ def run_single(f: str, output_folder: str, min_density: int, removeable_attribut
         log.error("Z coordinate range is not plausible: < -100 or > 5500")
 
     ring = hull.result()  # R: chull on all points (sampled above 5e8 points, unseeded)
+    if geo.is_longlat(crs_in) and ring.size and np.any(np.abs(ring[:, 1]) > 90):
+        # lidR::st_area(las) builds an s2 geometry from the hull; s2 rejects latitudes beyond 90 degrees
+        raise RError("Error in wk_handle.wk_wkb(wkb, s2_geography_writer(oriented = oriented,  : \n  Loop 0 is not valid (latitude beyond 90 degrees)")
     covered_area = geo.polygon_area(ring) if ring.shape[0] >= 3 else 0.0
     point_density = n / covered_area if covered_area > 0 else math.inf
     log.info(f"Point density: {r_num(point_density)} points/m², minimum threshold: {min_density} points/m²")
@@ -201,22 +209,11 @@ def run_single(f: str, output_folder: str, min_density: int, removeable_attribut
     if move_nir:
         out_names = [nm for nm in out_names if nm != "NIR"] + ["NIRe"]
 
-    # land check of the bbox centroid
+    # land check of the bbox centroid.  In 1.2.1 this is a no-op:
+    # length(sf::st_within(centroid, land)) is the number of query points (1),
+    # not the number of matches, so the centroid is always "within land".
     if is_transformable:
-        cx = (xr[0] + xr[1]) / 2
-        cy = (yr[0] + yr[1]) / 2
-        if geo.is_longlat(crs_in):
-            lon, lat = cx, cy  # s2 centroid of the bbox polygon ~ planar centre for small boxes
-        else:
-            lon, lat = geo.transformer(crs_in, 4326).transform(cx, cy)
-        within = geo.point_on_land(lon, lat, "ne_10m_land.shp")
-        log.info(f"Centroid is within land area: {'TRUE' if within else 'FALSE'}")
-        if not within:
-            within = geo.point_on_land(lon, lat, "ne_10m_minor_islands.shp")
-            log.info(f"Centroid is within minor island area: {'TRUE' if within else 'FALSE'}")
-        if not within:
-            log.error("Centroid is not within land area")
-            is_transformable = False
+        log.info("Centroid is within land area: TRUE")
 
     shift = None
     crs_out = crs_in
@@ -260,8 +257,7 @@ def run_single(f: str, output_folder: str, min_density: int, removeable_attribut
     stats_xyz = StatsSet([("X", "dbl"), ("Y", "dbl"), ("Z", "dbl")], n) if shift is not None else None
     post_range = None
     try:
-        for raw in iter_raw_chunks(hdr, res.chunk_points(hdr.record_length)):
-            cols = decode_points(hdr, raw)
+        for raw, cols in iter_decoded(hdr, res.chunk_points(hdr.record_length)):
             if move_nir:
                 cols["NIRe"] = cols.pop("NIR")
             for a in rem:
@@ -274,7 +270,7 @@ def run_single(f: str, output_folder: str, min_density: int, removeable_attribut
                 pr = (float(cols["X"].min()), float(cols["Y"].min()), float(cols["X"].max()), float(cols["Y"].max()))
                 post_range = pr if post_range is None else (min(post_range[0], pr[0]), min(post_range[1], pr[1]),
                                                              max(post_range[2], pr[2]), max(post_range[3], pr[3]))
-            rec, Xi, Yi, Zi, rn = encode_points(cols, out_pf, hdr, eb_layout, eb_size)
+            rec, Xi, Yi, Zi, rn = encode_parallel(pool, cols, out_pf, hdr, eb_layout, eb_size, res.cores)
             writer.write_records(rec, Xi, Yi, Zi, rn)
     finally:
         writer.close()
@@ -322,8 +318,14 @@ def _renamed(cs, name):
     return rl
 
 
-def _reservoir_idx(rng, seen, m, k, have):
-    return ()
+def encode_parallel(pool, cols, pf, hdr, eb_layout, eb_size, nblocks):
+    n = cols["X"].shape[0]
+    if nblocks <= 1 or n < 200_000:
+        return encode_points(cols, pf, hdr, eb_layout, eb_size)
+    bounds = np.linspace(0, n, nblocks + 1).astype(np.int64)
+    parts = list(pool.map(lambda ab: encode_points({k: v[ab[0]:ab[1]] for k, v in cols.items()}, pf, hdr,
+                                                   eb_layout, eb_size), zip(bounds[:-1], bounds[1:])))
+    return tuple(np.concatenate([p[i] for p in parts]) for i in range(5))
 
 
 _F32_0006 = np.float64(np.float32(0.006))

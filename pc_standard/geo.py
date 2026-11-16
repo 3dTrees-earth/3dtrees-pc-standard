@@ -106,7 +106,12 @@ def crs_from_wkt(wkt: str) -> Crs:
         pj = pyproj.CRS.from_wkt(wkt)
     except Exception:
         return NA_CRS
-    return Crs(wkt, _wkt_of(pj), _epsg_of(pj), pj)
+    w = _wkt_of(pj)
+    inp = wkt
+    # sf::st_crs.character: if (identical(x, crs$wkt) && !identical(crs$Name, "unknown")) crs$input = crs$Name
+    if wkt == w and pj.name != "unknown":
+        inp = pj.name
+    return Crs(inp, w, _epsg_of(pj), pj)
 
 
 def geokey_entries(data: bytes) -> list[tuple[int, int, int, int]]:
@@ -202,28 +207,15 @@ def hull_candidates(x: np.ndarray, y: np.ndarray) -> np.ndarray:
 
 
 def convex_hull_xy(x: np.ndarray, y: np.ndarray) -> np.ndarray:
-    """Exact convex hull vertices (no collinear points), as R's ``chull`` order:
-    clockwise, starting at the point with the largest x (lowest y among ties)."""
-    import shapely
+    """Convex hull vertices exactly as R's ``chull`` returns them (set and order)."""
+    from .rchull import r_chull
 
-    pts = np.unique(np.column_stack([x, y]), axis=0)
-    if pts.shape[0] < 3:
-        return pts
-    hull = shapely.convex_hull(shapely.multipoints(pts))
-    if hull.geom_type != "Polygon":
-        c = np.asarray(shapely.get_coordinates(hull))
-        return np.unique(c, axis=0)
-    ring = np.asarray(hull.exterior.coords)[:-1]
-    # remove collinear vertices (GEOS already does, but be safe)
-    ring = _drop_collinear(ring)
-    # orientation -> clockwise
-    area2 = np.sum(ring[:, 0] * np.roll(ring[:, 1], -1) - np.roll(ring[:, 0], -1) * ring[:, 1])
-    if area2 > 0:
-        ring = ring[::-1]
-    # start vertex: max x, then min y
-    order = np.lexsort((ring[:, 1], -ring[:, 0]))
-    start = int(order[0])
-    return np.roll(ring, -start, axis=0)
+    if x.size == 0:
+        return np.empty((0, 2))
+    c = hull_candidates(x, y)
+    xc, yc = x[c], y[c]
+    idx = r_chull(xc, yc)
+    return np.column_stack([xc[idx], yc[idx]])
 
 
 def _drop_collinear(ring: np.ndarray) -> np.ndarray:
@@ -260,9 +252,23 @@ class HullAccumulator:
 
 
 def polygon_area(ring: np.ndarray) -> float:
-    x = ring[:, 0]
-    y = ring[:, 1]
-    return abs(float(np.sum(x * np.roll(y, -1) - np.roll(x, -1) * y))) / 2.0
+    """sf::st_area of a CRS-less polygon: GEOS Area::ofRingSigned on the closed ring."""
+    pts = [(float(a), float(b)) for a, b in ring] + [(float(ring[0, 0]), float(ring[0, 1]))]
+    n = len(pts)
+    if n < 3:
+        return 0.0
+    p1x, p1y = pts[0]
+    p2x, p2y = pts[1]
+    x0 = p1x
+    p2x -= x0
+    s = 0.0
+    for i in range(1, n - 1):
+        p0y = p1y
+        p1x, p1y = p2x, p2y
+        p2x, p2y = pts[i + 1]
+        p2x -= x0
+        s += p1x * (p0y - p2y)
+    return abs(s / 2.0)
 
 
 # ---------------------------------------------------------------------------
@@ -281,25 +287,36 @@ def is_longlat(c: Crs) -> bool:
 # land check (Natural Earth)
 # ---------------------------------------------------------------------------
 @lru_cache(maxsize=None)
-def _land(name: str):
+def _land_index(name: str):
+    """Record bounding boxes of a Natural Earth shapefile, read from .shx/.shp headers only."""
+    base = os.path.join(geodata_dir(), name)
+    shx = np.fromfile(base[:-4] + ".shx", dtype=np.uint8)
+    n = (shx.size - 100) // 8
+    offs = shx[100:100 + 8 * n].view(">i4").reshape(n, 2)[:, 0].astype(np.int64) * 2
+    shp = np.memmap(base, dtype=np.uint8, mode="r")
+    boxes = np.empty((n, 4))
+    for k, o in enumerate(offs):
+        boxes[k] = np.frombuffer(shp[o + 12:o + 44].tobytes(), dtype="<f8")
+    return boxes
+
+
+@lru_cache(maxsize=None)
+def _land_shape(name: str, i: int):
     import shapefile  # pyshp
     import shapely
     from shapely.geometry import shape
 
-    path = os.path.join(geodata_dir(), name)
-    r = shapefile.Reader(path)
-    geoms = [shape(s.__geo_interface__) for s in r.shapes()]
-    arr = np.array(geoms, dtype=object)
-    shapely.prepare(arr)
-    tree = shapely.STRtree(arr)
-    return arr, tree
+    r = shapefile.Reader(os.path.join(geodata_dir(), name))
+    g = shape(r.shape(i).__geo_interface__)
+    shapely.prepare(g)
+    return g
 
 
 def point_on_land(lon: float, lat: float, name: str) -> bool:
-    """st_within(point, land) count > 0 (planar test on lon/lat)."""
+    """length(st_within(point, land)) > 0, tested in lon/lat (planar)."""
     import shapely
 
-    arr, tree = _land(name)
+    boxes = _land_index(name)
+    cand = np.nonzero((boxes[:, 0] <= lon) & (lon <= boxes[:, 2]) & (boxes[:, 1] <= lat) & (lat <= boxes[:, 3]))[0]
     p = shapely.points(lon, lat)
-    hits = tree.query(p, predicate="within")
-    return len(hits) > 0
+    return any(shapely.within(p, _land_shape(name, int(i))) for i in cand)

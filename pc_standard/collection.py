@@ -109,6 +109,8 @@ def run_collection(f: str, output_folder: str, approx_lon, approx_lat, res: Reso
     files_info = []
     for i, file in enumerate(files, start=1):
         hdr = read_header(file)
+        if hdr.point_format in (4, 5, 9, 10):
+            raise RError("Error in data.table::uniqueN(vec, na.rm = TRUE) : x must be an atomic vector or a data.frame/data.table")
         layout = column_layout(hdr)
         crs = geo.las_crs(hdr)
         stats = StatsSet(layout, hdr.point_count)

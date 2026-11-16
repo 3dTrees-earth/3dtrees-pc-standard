@@ -61,10 +61,17 @@ class ColumnStats:
                 m1, m2 = int(vv.min()), int(vv.max())
                 self.mn = m1 if self.mn is None else min(self.mn, m1)
                 self.mx = m2 if self.mx is None else max(self.mx, m2)
-                self.isum += int(vv.astype(np.int64).sum())
-                sq = vv.astype(np.float64)
-                sq = sq * sq
-                self.lsumsq = _seq_sum(self.lsumsq, sq)
+                v64 = vv.astype(np.int64)
+                self.isum += int(v64.sum())
+                amax = max(abs(m1), abs(m2))
+                if amax <= 3037000499 and v64.size * amax * amax < (1 << 62) and abs(int(self.lsumsq)) < (1 << 62):
+                    # squares and all partial sums are exact integers below 2^63: the
+                    # sequential long-double sum of R is exact, so any order gives it
+                    self.lsumsq = np.longdouble(int(self.lsumsq) + int(np.dot(v64, v64)))
+                else:
+                    sq = vv.astype(np.float64)
+                    sq = sq * sq
+                    self.lsumsq = _seq_sum(self.lsumsq, sq)
             if self.keep:
                 self.parts.append(vv)
             return
@@ -174,9 +181,12 @@ class StatsSet:
         self.cols = [ColumnStats(n, k, total) for n, k in layout]
         self.by_name = {c.name: c for c in self.cols}
 
-    def add_chunk(self, cols: dict[str, np.ndarray]) -> None:
-        for c in self.cols:
-            c.add(cols[c.name])
+    def add_chunk(self, cols: dict[str, np.ndarray], pool=None) -> None:
+        if pool is None:
+            for c in self.cols:
+                c.add(cols[c.name])
+            return
+        list(pool.map(lambda c: c.add(cols[c.name]), self.cols))
 
     def to_rlist(self, names: list[str] | None = None) -> RList:
         cs = self.cols if names is None else [self.by_name[n] for n in names]

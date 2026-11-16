@@ -405,6 +405,44 @@ def iter_raw_chunks(hdr: LasHeader, chunk_points: int) -> Iterator[np.ndarray]:
                     break
 
 
+def iter_decoded(hdr: LasHeader, chunk_points: int, prefetch: int = 2):
+    """(raw, columns) per chunk; decompression + decoding run one chunk ahead in a thread."""
+    import queue
+    import threading
+
+    q: queue.Queue = queue.Queue(maxsize=prefetch)
+    stop = threading.Event()
+
+    def work():
+        try:
+            for raw in iter_raw_chunks(hdr, chunk_points):
+                if stop.is_set():
+                    return
+                q.put((raw, decode_points(hdr, raw)))
+            q.put(None)
+        except BaseException as e:  # noqa: BLE001
+            q.put(e)
+
+    t = threading.Thread(target=work, daemon=True)
+    t.start()
+    try:
+        while True:
+            item = q.get()
+            if item is None:
+                return
+            if isinstance(item, BaseException):
+                raise item
+            yield item
+    finally:
+        stop.set()
+        while t.is_alive():
+            try:
+                q.get_nowait()
+            except Exception:  # noqa: BLE001
+                pass
+            t.join(timeout=0.05)
+
+
 # ---------------------------------------------------------------------------
 # writing (LASlib semantics as driven by rlas C_writer)
 # ---------------------------------------------------------------------------

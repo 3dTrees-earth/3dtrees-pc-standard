@@ -141,6 +141,61 @@ This mode does **not** modify data; it is purely for validation and summary.
 
 ---
 
+## Python port (1.2.1, `pc_standard/`)
+
+`pc_standard/` is a Python port of this tool **as released in 1.2.1** (f5c2f44).
+It reproduces 1.2.1's behaviour, including its bugs, so that it can replace the R
+implementation without changing any output.  Fixes belong to 1.3.0 and are not
+part of this port.
+
+```bash
+# same options as src/run.R
+python -m pc_standard --dataset-path ./input.laz --output-dir ./ --method single_file --min-density 10
+python -m pc_standard --dataset-path ./tiles/ --output-dir ./ --method collection --approx-location "(7.85, 47.99)"
+# Docker
+docker build -f Dockerfile.python -t pc-standard-py .
+```
+
+Outputs are the same files as 1.2.1: `<name>.laz`, `<name>.json`, `<name>.log.jsonl`,
+`<name>_convex_hull_wgs84.GeoJSON` (only when the CRS is usable) and `collection_summary.json`.
+
+**How it stays identical**
+
+| R / C behaviour | Port |
+|---|---|
+| `rlas::read.las` columns, R types and order | `lasio.column_layout` / `decode_points` (raw records decoded with numpy) |
+| LASlib writer: copied header fields, kept VLRs (GeoKeys, GeoDoubles, GeoAscii, WKT, Extra Bytes, Text Area), LASzip 3.4r3 VLR, inventory bbox/counts | `lasio.LasWriter`, `rheader.RHeader.laslib_records`; LAZ bytes are identical in the corpus |
+| quantisation `(I64)((x-offset)/scale ± 0.5)` stored in an I32 (wraps) | `lasio.quantize_coord` |
+| extended scan angle `(I16)(ScanAngle / 0.006f)` (truncation) | `single.encode_points` |
+| extra-bytes hot-fix (types 1/2 → 6, 7/8/scaled → 10), `NIRe` for PF > 7 | `single.run_single`, `rheader` |
+| `sum()` of integers (exact, double above int32), of doubles (sequential x87 long double) | `stats.ColumnStats` |
+| `median`/`uniqueN` only up to 1e7 points | `stats.EXACT_SUMMARY_LIMIT` |
+| `jsonlite` number formatting (`digits = 4`, `modp_dtoa2`, `%.*g`) | `rjson.fmt_double` (20 000 random values identical) |
+| `grDevices::chull` (Eddy's algorithm + angle re-ordering) | `rchull.r_chull`, exact hull streamed per chunk |
+| CRS: GeoKey 3072 or WKT VLR/EVLR only; `sf::st_crs` input/WKT2 strings | `geo.las_crs`; PROJ data of the 1.2.1 image (PROJ 9.4.0, EPSG v11.004) |
+| land check `length(st_within(...)) > 0` is always TRUE | reproduced (no-op) |
+
+**Resources.** Cores come from `GALAXY_SLOTS` (default: the cgroup/affinity CPU count, never
+`os.cpu_count()` of the node), memory from `GALAXY_MEMORY_MB`.  The file is streamed twice
+(statistics + hull, then transform + write) in chunks sized from the memory grant;
+LAZ is decoded and encoded with `lazrs` in parallel.  Memory does not grow with the file
+except for the columns kept for the exact median/distinct counts up to 1e7 points.
+
+**Known differences to 1.2.1** (details and evidence in `compare/REPORT.md`):
+
+- Synthetic/Keypoint/Withheld/Overlap flags: rlas 1.9.5 fills the points before the
+  first change of a flag from a dangling `std::vector<bool>` reference (undefined
+  behaviour; two R runs on the same file disagree).  The port writes the true flags.
+- Above 5e8 points R samples 5e8 points (unseeded) for the hull; the port uses all points.
+- The EPSG:4978 transform test uses 100 points; R draws them at random (no effect on the result).
+- `las_check()` diagnostics in the log are reproduced only in part (no duplicate-point,
+  degenerated-ground, gpstime/return or normalisation checks).
+
+**Comparison.** `compare/compare.py` runs 1.2.1 (Docker) and the port on the same input
+under the same `--cpus/--memory` and compares the LAZ (header, VLRs, every point record),
+the metadata JSON / `collection_summary.json` key by key, the hull GeoJSON and the exit status.
+`compare/make_synthetic.py` and `compare/make_tiles.py` build the synthetic corpus.
+
 ## Installation
 
 ### 1. Using Docker (recommended)

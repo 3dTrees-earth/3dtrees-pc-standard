@@ -103,7 +103,8 @@ def main(argv=None) -> int:
             sys.stderr.write("Error: Method not recognized. Use 'single_file' or 'collection'\nExecution halted\n")
             return 1
     except RError as e:
-        sys.stderr.write(f"Error: {e}\nExecution halted\n")
+        msg = str(e)
+        sys.stderr.write((msg if msg.startswith("Error") else f"Error: {msg}") + "\nExecution halted\n")
         return 1
     return 0
 

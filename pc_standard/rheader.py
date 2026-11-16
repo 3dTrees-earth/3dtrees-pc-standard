@@ -190,8 +190,9 @@ class RHeader:
                         o = 0
                         nm = eb.name.encode("latin-1")[:32]
                         rec[4:4 + len(nm)] = nm
+                        # LASattribute() initialises scale[0..2] = 1.0 (offset = 0)
+                        struct.pack_into("<3d", rec, 112, scale if has_scale else 1.0, 1.0, 1.0)
                         if has_scale:
-                            struct.pack_into("<d", rec, 112, scale)
                             o |= 0x08
                         if has_offset:
                             struct.pack_into("<d", rec, 136, offset)

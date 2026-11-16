@@ -50,12 +50,14 @@ class Resources:
             os.environ.setdefault(v, "1")
 
     def chunk_points(self, record_length: int) -> int:
-        """Points per streamed chunk: ~1/40 of the memory grant, in [250k, 4M].
+        """Points per streamed chunk: ~1/8 of the memory grant, in [250k, 8M].
 
-        A decoded chunk costs about record_length + 25 columns x 8 bytes x 3
-        (columns, temporaries, encoded output) per point.
+        A chunk costs about (record_length x 3 + 25 columns x 8 bytes x 3) bytes
+        per point (raw, encoded and decoded columns with temporaries); at most
+        about four chunks are alive at once (prefetch queue, current chunk,
+        parallel encoding), so the peak stays near half of the grant.
         """
         per_point = record_length * 3 + 25 * 8 * 3
-        budget = self.memory_mb * 1024 * 1024 // 40
+        budget = self.memory_mb * 1024 * 1024 // 8
         n = budget // per_point
-        return int(min(4_000_000, max(250_000, n)))
+        return int(min(8_000_000, max(250_000, n)))

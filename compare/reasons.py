@@ -71,3 +71,10 @@ REASONS += [
      "statistics_method; collection statistics with min/max/median/q05/q95/distinct"),
     (r".", r"crs_epsg_values", "fix 8: crs_epsg_values are integers, null for none (1.2.1: strings when one file had no CRS)"),
 ]
+# fix 9: collection gate
+REASONS += [
+    (r"^c_", r"/collection/gate|\(keys\)", "fix 9 (3DT-2273/1737): collection gate result added (passed, errors, warnings, tiles far from others)"),
+    (r"^c_(micro|std_mixed)$", r"exit status|\(file\)|.", "fix 9: the gate rejects the collection (different CRSs or local and georeferenced tiles mixed) and names the files"),
+    (r"^c_", r"homogeneous_crs|concave_hull_crs|multipolygon_|centroid|tiles_any_overlap|tiles_all_disjoint",
+     "fix 9: CRS homogeneity by PROJ equality of the 1.3.0 CRSs"),
+]

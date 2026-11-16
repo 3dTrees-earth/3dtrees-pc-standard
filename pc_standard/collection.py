@@ -112,6 +112,13 @@ def sphere_centroid(rings: list[np.ndarray]) -> tuple[float, float]:
     return math.degrees(math.atan2(total[1], total[0])), math.degrees(math.asin(max(-1.0, min(1.0, total[2]))))
 
 
+def _geom(ring):
+    """Convex hull geometry of a closed hull ring: Polygon, or LineString/Point for 1-2 point tiles."""
+    import shapely
+
+    return shapely.convex_hull(shapely.multipoints(np.asarray(ring, dtype=float)))
+
+
 def _mean_vec(rings):
     v = np.zeros(3)
     for r in rings:
@@ -126,7 +133,7 @@ def _s2_invalid_multipolygon(rings) -> bool:
     falls back to the bbox centre in collection_centroid)."""
     import shapely
 
-    polys = [shapely.Polygon(r) for r in rings]
+    polys = [_geom(r) for r in rings]
     for i in range(len(polys)):
         for j in range(i + 1, len(polys)):
             if shapely.intersects(polys[i].boundary, polys[j].boundary):
@@ -189,8 +196,22 @@ def run_collection(f: str, output_folder: str, approx_lon, approx_lat, res: Reso
     epsg_kind = "int"  # 1.3.0: always integers, null for "none" (1.2.1 turned them into strings)
     crs_epsg = [c.epsg for c in crs_list]
     unique_epsg = list(dict.fromkeys(crs_epsg))
-    labels = [c.label() for c in crs_list]
-    homogeneous_crs = len(set(labels)) == 1
+    # 1.3.0 gate (3DT-2273, 3DT-1737): compare CRSs with PROJ equality; local = no usable CRS
+    gate_errors, gate_warnings = [], []
+    names_ = [fi["f_name"] for fi in files_info]
+    local = [nm for nm, c in zip(names_, crs_list) if c.is_na]
+    geo_ = [(nm, c) for nm, c in zip(names_, crs_list) if not c.is_na]
+    if local and geo_:
+        gate_errors.append(f"Local and georeferenced tiles are mixed (local: {', '.join(local)}; "
+                           f"georeferenced: {', '.join(nm for nm, _ in geo_)}).")
+    if geo_:
+        ref_nm, ref = geo_[0]
+        differ = [(nm, c) for nm, c in geo_[1:] if not c.pj.equals(ref.pj, ignore_axis_order=True)]
+        if differ:
+            gate_errors.append("The tiles do not share one CRS: " + ", ".join(
+                f"{nm} ({c.input if c.epsg is None else 'EPSG:' + str(c.epsg)})" for nm, c in [(ref_nm, ref)] + differ)
+                + ".")
+    homogeneous_crs = not gate_errors
 
     # 2) attribute names
     attr_names_list = [fi["attributes"] for fi in files_info]
@@ -222,14 +243,12 @@ def run_collection(f: str, output_folder: str, approx_lon, approx_lat, res: Reso
                 if nn is not None and nn > 0:
                     av = st["average"][1]
                     sd = st["stddev"][1]
-                    if av is None:
-                        raise RError("missing value where TRUE/FALSE needed")
-                    if av != 0:
+                    # 1.3.0: a single value has no sd; 1.2.1 stopped here ("missing value where
+                    # TRUE/FALSE needed"), e.g. on one-point tiles
+                    if av is None or av != 0:
                         all_zero = False
                         break
-                    if sd is None:
-                        raise RError("missing value where TRUE/FALSE needed")
-                    if sd != 0:
+                    if sd is not None and sd != 0:
                         all_zero = False
                         break
         if all_zero:
@@ -247,7 +266,21 @@ def run_collection(f: str, output_folder: str, approx_lon, approx_lat, res: Reso
     import shapely
 
     rings = [np.vstack([fi["hull"], fi["hull"][:1]]) for fi in files_info]
-    polys = [shapely.Polygon(r) for r in rings]
+    polys = [_geom(r) for r in rings]  # 1.3.0: one- and two-point tiles give a point / line
+    far = []
+    if homogeneous_crs and len(polys) > 1:
+        gm = polys
+        if not crs_list[0].is_na and geo.is_longlat(crs_list[0]):
+            from .convert import _target_for
+            lon0, lat0 = rings[0][0]
+            tgt, _ = _target_for(crs_list[0].pj, float(lon0), float(lat0))
+            t_ = geo._pyproj().Transformer.from_crs(crs_list[0].pj, tgt, always_xy=True)
+            gm = [_geom(np.column_stack(t_.transform(r[:, 0], r[:, 1]))) for r in rings]
+        for i_, g_ in enumerate(gm):
+            d_ = min(shapely.distance(g_, h_) for j_, h_ in enumerate(gm) if j_ != i_)
+            if d_ > 100.0:
+                far.append(names_[i_])
+                gate_warnings.append(f"{names_[i_]} is {d_:.0f} m from every other tile.")
     if homogeneous_crs:
         c0 = crs_list[0]
         if geo.is_longlat(c0):
@@ -419,11 +452,18 @@ def run_collection(f: str, output_folder: str, approx_lon, approx_lat, res: Reso
         ("common_attribute_names", RVec("chr", common)),
         ("non_overlapping_attributes", RVec("chr", non_overlapping)),
         ("removeable_attributes", RVec("chr", removeable) if removeable else NULL),
+        ("gate", RList.named([("passed", RVec("lgl", [not gate_errors])),
+                              ("errors", RVec("chr", gate_errors)),
+                              ("warnings", RVec("chr", gate_warnings)),
+                              ("tiles_far_from_others", RVec("chr", far))])),
     ])
     doc = RList.named([("collection", collection),
                        ("files", RList(files_json, [fi["f_name"] for fi in files_info]))])
     with open(os.path.join(output_folder, "collection_summary.json"), "w", encoding="utf-8") as fh:
         fh.write(dumps_pretty(doc) + "\n")
+    if gate_errors:
+        from .validate import Rejected
+        raise Rejected(" ".join(gate_errors))
 
 
 def _centroid(lon, lat, source):

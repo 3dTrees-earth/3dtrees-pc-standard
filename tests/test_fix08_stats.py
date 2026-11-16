@@ -61,7 +61,7 @@ def test_crs_epsg_values_are_integers(tmp_path):
     make_las(d / "a.las", epsg=25832)
     make_las(d / "b.las", epsg=None, x0=0, y0=0, offset=(0, 0, 0))
     out = tmp_path / "o"
-    assert run_tool(d, out, method="collection") == 0
+    assert run_tool(d, out, method="collection") == 1  # the gate rejects local + georeferenced
     c = json.load(open(out / "collection_summary.json"))["collection"]
     assert c["crs_epsg_values"] == [25832, None]
     g = c["global_attribute_stats"][0]

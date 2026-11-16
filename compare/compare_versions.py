@@ -109,7 +109,10 @@ def classify(reasons, case, item):
     for rc, rk, why in reasons:
         if re.search(rc, case) and re.search(rk, text) and why not in hits:
             hits.append(why)
-    return " + ".join(h.split(":")[0] for h in hits) if hits else None
+    if not hits:
+        return None
+    labels = sorted({m for h in hits for m in re.findall(r"fix \d+", h)}, key=lambda x: int(x.split()[1]))
+    return " + ".join(labels)
 
 
 def cmd_diff(a):

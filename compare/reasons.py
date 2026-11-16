@@ -38,8 +38,16 @@ REASONS += [
     (r"^s_srccrs_", r".", "fix 4 (3DT-2611): new --source-crs/--source-crs-origin options (1.2.1 rejects them)"),
 ]
 # fix 5: local CRS instead of the shift + EPSG:4978 (applies before the earlier rules)
-LOCAL = (r"^(m_mikro2_no_crs|m_mikro_invalid_crs|m_mikro_no_crs|s_ecef_nocrs|s_epsg4326_utm_coords|"
+LOCAL = (r"^(m_mikro2_no_crs|m_mikro_invalid_crs|m_mikro_no_crs|s_epsg4326_utm_coords|"
          r"s_geokey_2048_only|s_local_nocrs|s_ocean_32631|s_p1939_25832_on_local)$")
 REASONS.insert(0, (LOCAL, r"\.(laz|json|jsonl|GeoJSON) ",
                    "fix 5 (3DT-663/1293/1262): no usable CRS (none in the file, or it failed the plausibility test "
                    "of fix 3) -> coordinates kept, LOCAL_CS written; no 0,0,0 shift and no EPSG:4978"))
+# fix 6: conversion to UTM
+REASONS.insert(0, (r"^s_ecef_nocrs$", r".", "fix 6: Earth-centred coordinates without any CRS stop the run and ask for "
+                                             "--source-crs (1.2.1 shifted them to 0,0,0)"))
+REASONS += [
+    (r"^s_(ecef_4978|etrs89_degrees_4258|feet_2272|geographic_4326)$", r".",
+     "fix 6 (3DT-2288/1563): converted to UTM (ECEF/WGS 84 -> 32632, ETRS89 -> 25832, US feet -> NAD83 UTM 18N "
+     "26918), 1 mm scale; JSON statistics of X/Y/Z describe the converted coordinates"),
+]

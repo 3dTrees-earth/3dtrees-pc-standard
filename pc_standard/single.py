@@ -123,6 +123,11 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
     crs_info, crs_notes = crsread.resolve(crs_info, source_crs, source_crs_origin, hdr.mins, hdr.maxs)
     for n_ in crs_notes:
         log.warn(n_)
+    from . import convert
+    if crs_info is None and convert.looks_earth_centred(hdr.mins, hdr.maxs) and \
+            not (source_crs and source_crs.strip().lower() == "local"):
+        raise Rejected("The coordinates look Earth-centred (ECEF) but nothing names their CRS; give it with "
+                       "--source-crs, for example EPSG:4978.")
     if crs_info is not None:
         full = crs_info.to_sf_crs()
         crs_in = geo.Crs(full.input, full.wkt, full.epsg, crs_info.horizontal)
@@ -277,6 +282,17 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
         rh.set_wkt(LOCAL_CS_WKT1)
         crs_out = local
 
+    conv = None
+    if crs_info is not None and is_transformable:
+        conv = convert.plan(crs_info.horizontal, (xr[0], yr[0], zr[0]), (xr[1], yr[1], zr[1]))
+        if conv is not None:
+            log.warn(conv.method)
+            tgt = conv.target
+            crs_out = geo.Crs(f"EPSG:{conv.target_epsg}", tgt.to_wkt("WKT2_2019", pretty=True), conv.target_epsg, tgt)
+            if hdr.version_minor >= 4:
+                rh.set_wkt(tgt.to_wkt("WKT1_GDAL"))
+            else:
+                rh.set_geokeys_projected(conv.target_epsg)
     log.info("CRS compleate, write outputs.")
     has_rgb = all(c in out_names for c in ("R", "G", "B"))
     log.info(f"Point cloud contains RGB values: {'TRUE' if has_rgb else 'FALSE'}")
@@ -298,9 +314,13 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
                        header_size=hdr.header_size, file_source_id=hdr.file_source_id,
                        global_encoding=rh.global_encoding & 0x3F, guid=hdr.guid,
                        creation_day=hdr.creation_day, creation_year=hdr.creation_year, point_format=out_pf,
-                       scale=hdr.scale, offset=hdr.offset, vlrs=vlrs, evlrs=evlrs, eb_size=eb_size)
+                       scale=(conv.scale if conv else hdr.scale), offset=(conv.offset if conv else hdr.offset),
+                       vlrs=vlrs, evlrs=evlrs, eb_size=eb_size)
+    import types
+    whdr = types.SimpleNamespace(scale=(conv.scale if conv else hdr.scale),
+                                 offset=(conv.offset if conv else hdr.offset), version_minor=hdr.version_minor)
     post_layout = [(nm, kinds[nm] if nm != "NIRe" else "int") for nm in out_names]
-    stats_xyz = StatsSet([("X", "dbl"), ("Y", "dbl"), ("Z", "dbl")], n) if shift is not None else None
+    stats_xyz = StatsSet([("X", "dbl"), ("Y", "dbl"), ("Z", "dbl")], n) if (shift is not None or conv) else None
     post_range = None
     try:
         for raw, cols in iter_decoded(hdr, res.chunk_points(hdr.record_length)):
@@ -308,15 +328,22 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
                 cols["NIRe"] = cols.pop("NIR")
             for a in rem:
                 cols.pop(a, None)
-            if shift is not None:
-                cols["X"] = cols["X"] - shift[0]
-                cols["Y"] = cols["Y"] - shift[1]
-                cols["Z"] = cols["Z"] - shift[2]
+            if conv is not None:
+                cx, cy, cz = convert_parallel(pool, conv, cols["X"], cols["Y"], cols["Z"], res.cores)
+                # the values as stored at the 1 mm scale (statistics describe the written file)
+                for k_, v_, sc_, of_ in (("X", cx, conv.scale[0], conv.offset[0]), ("Y", cy, conv.scale[1], conv.offset[1]),
+                                         ("Z", cz, conv.scale[2], conv.offset[2])):
+                    cols[k_] = sc_ * quantize_coord(v_, of_, sc_).astype(np.float64) + of_
+            if shift is not None or conv is not None:
+                if shift is not None:
+                    cols["X"] = cols["X"] - shift[0]
+                    cols["Y"] = cols["Y"] - shift[1]
+                    cols["Z"] = cols["Z"] - shift[2]
                 stats_xyz.add_chunk(cols)
                 pr = (float(cols["X"].min()), float(cols["Y"].min()), float(cols["X"].max()), float(cols["Y"].max()))
                 post_range = pr if post_range is None else (min(post_range[0], pr[0]), min(post_range[1], pr[1]),
                                                              max(post_range[2], pr[2]), max(post_range[3], pr[3]))
-            rec, Xi, Yi, Zi, rn = encode_parallel(pool, cols, out_pf, hdr, eb_layout, eb_size, res.cores)
+            rec, Xi, Yi, Zi, rn = encode_parallel(pool, cols, out_pf, whdr, eb_layout, eb_size, res.cores)
             writer.write_records(rec, Xi, Yi, Zi, rn)
     finally:
         writer.close()
@@ -379,6 +406,16 @@ def _renamed(cs, name):
     rl = cs.to_rlist()
     rl.items[0] = RVec("chr", [name])
     return rl
+
+
+def convert_parallel(pool, conv, x, y, z, nblocks):
+    n = x.shape[0]
+    if nblocks <= 1 or n < 200_000:
+        X, Y, Z = conv.apply(x, y, z)
+        return np.asarray(X, dtype=np.float64), np.asarray(Y, dtype=np.float64), np.asarray(Z, dtype=np.float64)
+    b = np.linspace(0, n, nblocks + 1).astype(np.int64)
+    parts = list(pool.map(lambda ab: conv.apply(x[ab[0]:ab[1]], y[ab[0]:ab[1]], z[ab[0]:ab[1]]), zip(b[:-1], b[1:])))
+    return tuple(np.concatenate([np.asarray(p[i], dtype=np.float64) for p in parts]) for i in range(3))
 
 
 def encode_parallel(pool, cols, pf, hdr, eb_layout, eb_size, nblocks):

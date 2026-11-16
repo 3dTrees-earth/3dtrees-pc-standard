@@ -118,6 +118,16 @@ class RHeader:
         e.wkt = wkt
         self.global_encoding |= 0x10
 
+    def set_geokeys_projected(self, code: int) -> None:
+        """Replace all GeoKeys by a plain projected EPSG definition (drops GeoDoubles/GeoAscii)."""
+        self.vlr = [e for e in self.vlr if e.name not in ("GeoKeyDirectoryTag", "GeoDoubleParamsTag",
+                                                          "GeoAsciiParamsTag", "WKT OGC CS")]
+        self.evlr = [e for e in self.evlr if e.name != "WKT OGC CS"]
+        e = REntry("GeoKeyDirectoryTag", "LASF_Projection", 34735, "Geo Key Directory Tag")
+        e.tags = [[1024, 0, 1, 1], [1025, 0, 1, 1], [3072, 0, 1, int(code)], [3076, 0, 1, 9001]]
+        self.vlr.append(e)
+        self.global_encoding &= ~0x10
+
     def set_epsg(self, code: int) -> None:
         """rlas::header_set_epsg."""
         e = self._first(self.vlr, "GeoKeyDirectoryTag")

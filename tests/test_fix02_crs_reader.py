@@ -117,3 +117,17 @@ def test_end_to_end_1368_pattern_keeps_coordinates(tmp_path):
     assert "EPSG:31983" in meta["after_standardization"]["crs"]
     assert meta["after_standardization"]["bbox"] == meta["before_standardization"]["bbox"]
     assert os.path.exists(out / "a_convex_hull_wgs84.GeoJSON")
+
+
+def test_user_defined_wgs84_ellipsoid_tie_broken_by_area_of_use(tmp_path):
+    # RIEGL (package B 1214): user-defined geographic CRS given only by the WGS 84 ellipsoid; EPSG 3449 (JAD2001)
+    # and 32617 (WGS 84) match equally well, the data lie in Florida
+    keys = geokeys((1024, 0, 1, 1), (2048, 0, 1, 32767), (2057, 34736, 1, 0), (2059, 34736, 1, 1),
+                   (3072, 0, 1, 32767), (3075, 0, 1, 1), (3076, 0, 1, 9001), (3080, 34736, 1, 4),
+                   (3081, 34736, 1, 3), (3082, 34736, 1, 5), (3083, 34736, 1, 6), (3092, 34736, 1, 7))
+    p = make_las(tmp_path / "a.las", epsg=None, x0=508843, y0=2782974, vlrs=[
+        laspy.VLR("LASF_Projection", 34735, "", keys),
+        laspy.VLR("LASF_Projection", 34736, "", struct.pack("<8d", 6378137.0, 298.257223563, 0, 0, -81.0,
+                                                             500000.0, 0.0, 0.9996))])
+    i = read(p)
+    assert i.epsg == 32617 and any("chose EPSG:32617" in r for r in i.repairs)

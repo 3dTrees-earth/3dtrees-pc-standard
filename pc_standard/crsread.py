@@ -253,7 +253,19 @@ def _geogcs_angle_unit_is_meter(t: str) -> bool:
     return False
 
 
-def _finish(source, crs, repairs, raw) -> CrsInfo:
+def _in_area(code: int, centre) -> bool:
+    pyproj = _pyproj()
+    try:
+        c = pyproj.CRS.from_epsg(code)
+        a = c.area_of_use
+        lon, lat = (centre[0], centre[1]) if c.is_geographic else \
+            pyproj.Transformer.from_crs(c, 4326, always_xy=True).transform(centre[0], centre[1])
+        return a is not None and a.west <= lon <= a.east and a.south <= lat <= a.north
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _finish(source, crs, repairs, raw, centre=None) -> CrsInfo:
     pyproj = _pyproj()
     if crs.is_bound:
         repairs.append("Dropped the datum shift (TOWGS84 / BoundCRS) and used its source CRS.")
@@ -267,9 +279,21 @@ def _finish(source, crs, repairs, raw) -> CrsInfo:
                        f"transformations.")
     epsg = None
     try:
-        epsg = horizontal.to_epsg(min_confidence=MIN_CONFIDENCE)
+        cands = [m for m in horizontal.list_authority(min_confidence=MIN_CONFIDENCE) if m.auth_name == "EPSG"]
     except Exception:  # noqa: BLE001
-        epsg = None
+        cands = []
+    if cands:
+        top = max(m.confidence for m in cands)
+        best = [int(m.code) for m in cands if m.confidence == top]
+        epsg = best[0]
+        if len(best) > 1 and centre is not None:
+            # several EPSG definitions fit equally well (e.g. JAD2001 and WGS 84 / UTM zone 17N):
+            # take the one whose area of use contains the data
+            fit = [c for c in best if _in_area(c, centre)]
+            if fit:
+                epsg = fit[0]
+            repairs.append(f"Several EPSG codes fit the definition equally ({', '.join(map(str, best))}); "
+                           f"chose EPSG:{epsg}" + (", whose area of use contains the data." if fit else "."))
     if epsg is not None:
         ident = horizontal.to_json_dict().get("id", {})
         if not (ident.get("authority") == "EPSG" and int(ident.get("code", -1)) == epsg):
@@ -286,6 +310,7 @@ def _finish(source, crs, repairs, raw) -> CrsInfo:
 def read_crs(hdr) -> CrsInfo | None:
     """The CRS of a LAS header, or None when the file names no usable CRS."""
     pyproj = _pyproj()
+    centre = ((hdr.mins[0] + hdr.maxs[0]) / 2, (hdr.mins[1] + hdr.maxs[1]) / 2)
     # 1) WKT record, VLR first, then EVLR, regardless of the global-encoding bit
     w = geo.header_wkt(hdr)
     if w.strip():
@@ -294,7 +319,7 @@ def read_crs(hdr) -> CrsInfo | None:
             repairs.append("The WKT record was used although the global-encoding WKT bit is not set.")
         crs = _parse_wkt(w, repairs)
         if crs is not None:
-            return _finish("file_wkt", crs, repairs, w)
+            return _finish("file_wkt", crs, repairs, w, centre=centre)
     gk = read_geokeys(hdr)
     if gk is None:
         return None
@@ -311,7 +336,7 @@ def read_crs(hdr) -> CrsInfo | None:
         code = int(gk.value(2048))
     if code is not None:
         try:
-            return _finish("file_geokeys", pyproj.CRS.from_epsg(code), repairs, f"EPSG:{code}")
+            return _finish("file_geokeys", pyproj.CRS.from_epsg(code), repairs, f"EPSG:{code}", centre=centre)
         except Exception:  # noqa: BLE001
             pass
     # 3) user-defined GeoKeys
@@ -320,7 +345,7 @@ def read_crs(hdr) -> CrsInfo | None:
         crs = _from_user_defined(gk)
         if crs is not None:
             repairs.append("Rebuilt the user-defined GeoKeys projection from its parameters.")
-            ud_info = _finish("file_geokeys", crs, repairs, crs.name)
+            ud_info = _finish("file_geokeys", crs, repairs, crs.name, centre=centre)
             if ud_info.epsg is not None:
                 return ud_info
     # 4) citation text
@@ -328,7 +353,7 @@ def read_crs(hdr) -> CrsInfo | None:
     if c is not None:
         code, txt = c
         repairs.append(f"Took the CRS from the GeoTIFF citation \"{txt}\".")
-        return _finish("file_citation", pyproj.CRS.from_epsg(code), repairs, txt)
+        return _finish("file_citation", pyproj.CRS.from_epsg(code), repairs, txt, centre=centre)
     return ud_info  # a user-defined projection that could not be identified, or None
 
 

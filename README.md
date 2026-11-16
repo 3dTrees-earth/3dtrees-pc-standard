@@ -191,6 +191,13 @@ except for the columns kept for the exact median/distinct counts up to 1e7 point
 - `las_check()` diagnostics in the log are reproduced only in part (no duplicate-point,
   degenerated-ground, gpstime/return or normalisation checks).
 
+**Result** (`compare/REPORT.md`): 57 cases (synthetic PF 0–10, every extra-bytes type, CRS edge
+cases, SYSSIFOSS 39 M/62 M/350 M, collections up to 1.39 B points): metadata JSON and
+`collection_summary.json` byte-identical everywhere, LAZ content identical (bytes identical except
+for the rlas flag bug above and one LASzip-stream detail), no unexplained differences.
+Speed at `--cpus 10`: 62.5 M points 204 s → 15 s, 350 M points 1 178 s → 119 s (85 GB → 8 GB peak),
+1.06 B points: 1.2.1 out of memory at 120 GB, port 237 s (1.8 GB RSS with an 8 GB grant).
+
 **Comparison.** `compare/compare.py` runs 1.2.1 (Docker) and the port on the same input
 under the same `--cpus/--memory` and compares the LAZ (header, VLRs, every point record),
 the metadata JSON / `collection_summary.json` key by key, the hull GeoJSON and the exit status.

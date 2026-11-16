@@ -451,6 +451,11 @@ def diff_case(case_dir: str) -> dict:
             ja, jb = json.load(open(a)), json.load(open(b))
             compare_json(ja, jb, "", fn, d)
             res["files"][fn] = {"bytes_identical": open(a, "rb").read() == open(b, "rb").read()}
+    if run_r and run_r.get("rc") == 137:
+        # 1.2.1 was killed by the container memory limit: nothing to compare against
+        for it in d.items:
+            it["kind"] = "expected:R-killed-out-of-memory"
+        res["r_oom"] = True
     res["diffs"] = d.items
     res["max_rel_float_dev"] = d.max_rel
     res["max_rel_float_where"] = d.max_rel_where

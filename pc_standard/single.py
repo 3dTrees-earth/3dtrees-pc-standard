@@ -1,0 +1,503 @@
+"""Port of src/run_single.R (3dtrees-pc-standard 1.2.1)."""
+from __future__ import annotations
+
+import math
+import os
+import random
+
+import numpy as np
+
+from . import geo
+from .lasio import (BASE_RECORD_LENGTH, INT_NA, ExtraByte, LasWriter, column_layout, decode_points,
+                    eb_encode, iter_raw_chunks, quantize_coord, read_header)
+from .resources import Resources
+from .rheader import RHeader
+from .rjson import RList, RVec, dumps_compact, dumps_pretty
+from .rlog import RLogger, r_num
+from .stats import StatsSet
+
+LASATTRIBUTES = {"X", "Y", "Z", "Intensity", "ReturnNumber", "NumberOfReturns", "ScanDirectionFlag",
+                 "EdgeOfFlightline", "Classification", "Synthetic_flag", "Keypoint_flag", "Withheld_flag",
+                 "Overlap_flag", "ScanAngle", "ScanAngleRank", "ScannerChannel", "NIR", "UserData", "gpstime",
+                 "PointSourceID", "R", "G", "B"}
+# R class names of the hot-fix check, indexed by 1-based LAS data type
+R_TYPES = ["char", "unsigned_char", "integer", "integer", "integer", "integer", "integer", "integer",
+           "numeric", "numeric", "string"]
+VALID_SCALES = sorted({1 / 10 ** k for k in range(8)} | {0.5 / 10 ** k for k in range(8)} | {0.25 / 10 ** k for k in range(8)})
+
+
+class RError(RuntimeError):
+    """An R ``stop()``: the tool exits with status 1 and no further outputs."""
+
+
+def crs_json(c: geo.Crs) -> RVec:
+    """jsonlite::toJSON(lapply(st_crs(las), as.list)) -> a 'json' string."""
+    inner = RList([RList([RVec("chr", [c.input])]), RList([RVec("chr", [c.wkt])])], ["input", "wkt"])
+    return RVec("chr", [dumps_compact(inner)])
+
+
+def las_info(stats: StatsSet, names: list[str], bbox: tuple[float, float, float, float], n: int, crs: geo.Crs) -> RList:
+    xmin, ymin, xmax, ymax = bbox
+    return RList.named([
+        ("bbox", RList.named([("xmin", RVec("dbl", [xmin])), ("ymin", RVec("dbl", [ymin])),
+                              ("xmax", RVec("dbl", [xmax])), ("ymax", RVec("dbl", [ymax]))])),
+        ("point_count", RVec("int", [n])),
+        ("crs", crs_json(crs)),
+        ("dimensions", stats.to_rlist(names)),
+    ])
+
+
+def _check_scale(s: float) -> bool:
+    return any(s == v for v in VALID_SCALES)
+
+
+def run_single(f: str, output_folder: str, min_density: int, removeable_attributes, log: RLogger,
+               res: Resources) -> None:
+    fname = os.path.basename(f)
+    import re
+    fname = re.sub(r"\.las$|\.laz$", "", fname, count=1)
+    log_path = os.path.join(output_folder, fname + ".log.jsonl")
+    metadata_path = os.path.join(output_folder, fname + ".json")
+    metadata_tmp_path = metadata_path + ".tmp"
+    log.info(f"Logging to {log_path}")
+    if os.path.exists(log_path):
+        os.remove(log_path)
+        log.warn(f"Log {log_path} already existed and has been removed.")
+    if os.path.exists(metadata_path):
+        os.remove(metadata_path)
+        log.warn(f"Metadata {metadata_path} already existed and has been removed.")
+    if os.path.exists(metadata_tmp_path):
+        os.remove(metadata_tmp_path)
+        log.warn(f"Temporary metadata {metadata_tmp_path} already existed and has been removed.")
+    log.to_file(log_path)
+    log.info(f"Attempting to read file directly: {f}")
+    log.info(f"File size: {os.path.getsize(f)} bytes")
+    log.info(f"Loading data from {f}...")
+
+    hdr = read_header(f)
+    layout = column_layout(hdr)
+    names = [n for n, _ in layout]
+    kinds = dict(layout)
+    n_total = hdr.point_count
+    crs_in = geo.las_crs(hdr)
+
+    # ------------------------------------------------------------------ pass A
+    stats_pre = StatsSet(layout, n_total)
+    hull = geo.HullAccumulator()
+    xr = [math.inf, -math.inf]
+    yr = [math.inf, -math.inf]
+    zr = [math.inf, -math.inf]
+    rng = random.Random(0)
+    sample_pts: list[tuple[float, float, float]] = []
+    seen = 0
+    na_cols: set[str] = set()
+    chk = _CheckAcc(names)
+    n_read = 0
+    for raw in iter_raw_chunks(hdr, res.chunk_points(hdr.record_length)):
+        cols = decode_points(hdr, raw)
+        m = raw.shape[0]
+        n_read += m
+        stats_pre.add_chunk(cols)
+        X, Y, Z = cols["X"], cols["Y"], cols["Z"]
+        xr = [min(xr[0], float(X.min())), max(xr[1], float(X.max()))]
+        yr = [min(yr[0], float(Y.min())), max(yr[1], float(Y.max()))]
+        zr = [min(zr[0], float(Z.min())), max(zr[1], float(Z.max()))]
+        hull.add(X, Y)
+        chk.add(cols)
+        # reservoir sample of 100 points for the EPSG:4978 transform test
+        for i in _reservoir_idx(rng, seen, m, 100, len(sample_pts)):
+            pass
+        take = min(100 - len(sample_pts), m)
+        if take > 0:
+            for i in range(take):
+                sample_pts.append((float(X[i]), float(Y[i]), float(Z[i])))
+        seen += m
+    n = n_read
+    if n == 0:
+        raise RError("Cannot write a file with 0 point")
+
+    log.info("LAS file loaded successfully")
+    log.info(f"Number of points: {n}")
+    log.info(f"Point format: {hdr.point_format}")
+    errors, warnings, messages = chk.messages(hdr, crs_in, stats_pre)
+    for e in errors:
+        log.error(f"Errors found in the LAS object: {e}")
+    for w in warnings:
+        log.warn(f"Warnings found in the LAS object: {w}")
+    for msg in messages:
+        log.warn(f"Messages found in the LAS object: {msg}")
+
+    extend_x = xr[1] - xr[0]
+    extend_y = yr[1] - yr[0]
+    extend_z = zr[1] - zr[0]
+    log.info(f"Extend in X: {r_num(extend_x)}")
+    log.info(f"Extend in Y: {r_num(extend_y)}")
+    log.info(f"Extend in Z: {r_num(extend_z)}")
+    if extend_z < -100 or extend_z > 5500:
+        log.error("Z coordinate range is not plausible: < -100 or > 5500")
+
+    ring = hull.result()  # R: chull on all points (sampled above 5e8 points, unseeded)
+    covered_area = geo.polygon_area(ring) if ring.shape[0] >= 3 else 0.0
+    point_density = n / covered_area if covered_area > 0 else math.inf
+    log.info(f"Point density: {r_num(point_density)} points/m², minimum threshold: {min_density} points/m²")
+    if point_density <= min_density:
+        log.warn(f"Point density is less than or equal to {min_density} points per square meter. Is this maybe ALS data or multiple separated plots in one file?")
+    log.info("Extend check compleate, start attribute check.")
+
+    rh = RHeader(hdr)
+    # extra-bytes data type hot-fix
+    if any(nm not in LASATTRIBUTES for nm in names):
+        ebs = rh.extra_bytes()
+        real = ["numeric" if kinds[eb.name] == "dbl" else "integer" for eb in ebs]
+        want = [R_TYPES[int(eb.data_type) - 1] for eb in ebs]
+        if not all(w == r for w, r in zip(want, real)):
+            log.warn("Extra byte arguments with the wrong data type detected")
+            for i, (w, r) in enumerate(zip(want, real)):
+                if w != r:
+                    ebs[i].data_type = 10.0 if r == "numeric" else 6.0
+
+    rem = [a for a in (removeable_attributes or []) if a in names]
+    out_names = [nm for nm in names if nm not in rem]
+    log.info("Attributes compleate, start CRS check.")
+
+    has_crs = not crs_in.is_na
+    log.info(f"CRS is not NA: {'TRUE' if crs_in.is_na else 'FALSE'}")
+    convex_hull_wgs84 = None
+    if not has_crs:
+        log.warn("CRS is NA")
+        is_transformable = False
+    else:
+        is_transformable = True
+        try:
+            t = geo.transformer(crs_in, 4978)
+            xs, ys, zs = zip(*sample_pts)
+            t.transform(np.array(xs), np.array(ys), np.array(zs))
+        except Exception as e:  # noqa: BLE001
+            log.error(f"Error in transforming CRS: {e}")
+            is_transformable = False
+        log.info(f"CRS is transformable to 4978: {'TRUE' if is_transformable else 'FALSE'}")
+        if is_transformable:
+            closed = np.vstack([ring, ring[:1]])
+            t4326 = geo.transformer(crs_in, 4326)
+            lon, lat = t4326.transform(closed[:, 0], closed[:, 1])
+            convex_hull_wgs84 = np.column_stack([lon, lat])
+            if np.any((lon >= 180) | (lon <= -180) | (lat >= 90) | (lat <= -90)) or not np.all(np.isfinite(convex_hull_wgs84)):
+                log.warn("Implausible bbox detected.")
+                is_transformable = False
+
+    # point data record format downgrade
+    out_pf = hdr.point_format
+    move_nir = False
+    if hdr.point_format > 7:
+        if "NIR" in out_names:
+            move_nir = True
+            nir = stats_pre.by_name["NIR"]
+            eb = ExtraByte(0, 6.0, 6, "NIRe", "the NIR channel changed to an e",
+                           min=float(nir.mn), max=float(nir.mx))
+            rh.add_extrabytes(eb)
+        out_pf = 7
+        log.warn("Las point data record format was >= 7 and has been downgraded. Full waveform might be lost. NIR might be renamed.")
+    rh.point_format = out_pf
+    if move_nir:
+        out_names = [nm for nm in out_names if nm != "NIR"] + ["NIRe"]
+
+    # land check of the bbox centroid
+    if is_transformable:
+        cx = (xr[0] + xr[1]) / 2
+        cy = (yr[0] + yr[1]) / 2
+        if geo.is_longlat(crs_in):
+            lon, lat = cx, cy  # s2 centroid of the bbox polygon ~ planar centre for small boxes
+        else:
+            lon, lat = geo.transformer(crs_in, 4326).transform(cx, cy)
+        within = geo.point_on_land(lon, lat, "ne_10m_land.shp")
+        log.info(f"Centroid is within land area: {'TRUE' if within else 'FALSE'}")
+        if not within:
+            within = geo.point_on_land(lon, lat, "ne_10m_minor_islands.shp")
+            log.info(f"Centroid is within minor island area: {'TRUE' if within else 'FALSE'}")
+        if not within:
+            log.error("Centroid is not within land area")
+            is_transformable = False
+
+    shift = None
+    crs_out = crs_in
+    if not is_transformable:
+        log.error("CRS is not transformable to epsg:4978")
+        log.warn("Reoffset dataset to 0,0,0, fake-CRS will be set to EPSG:4978")
+        shift = (xr[0], yr[0], zr[0])
+        c4978 = geo.crs_from_epsg(4978)
+        if rh.wkt_bit:
+            rh.set_wkt(c4978.wkt)
+        else:
+            rh.set_epsg(4978)
+        crs_out = c4978
+
+    log.info("CRS compleate, write outputs.")
+    has_rgb = all(c in out_names for c in ("R", "G", "B"))
+    log.info(f"Point cloud contains RGB values: {'TRUE' if has_rgb else 'FALSE'}")
+
+    # -------------------------------------------------------------- validity
+    for ax, s in zip("XYZ", hdr.scale):
+        if not _check_scale(s):
+            raise RError(f"Invalid header: {ax} scale factors should be factor ten of 0.1 or 0.5 or 0.25 not {r_num(s)}")
+    if hdr.creation_day > 366:
+        raise RError("Invalid header: File Creation Day of Year invalid")
+    if out_pf in (4, 5):
+        raise RError("Point format with full waveform are not supported yet")
+    ebs_written = [eb.name for eb in rh.extra_bytes()]
+    if not all(e in out_names for e in ebs_written):
+        raise RError("Invalid file: the header describes extra bytes attributes that are not in the data.")
+
+    # ------------------------------------------------------------------ pass B
+    output_file = fname + ".laz"
+    out_path = os.path.join(output_folder, output_file)
+    vlrs, evlrs, eb_layout, eb_size = rh.laslib_records(set(out_names))
+    writer = LasWriter(out_path, version_major=hdr.version_major, version_minor=hdr.version_minor,
+                       header_size=hdr.header_size, file_source_id=hdr.file_source_id,
+                       global_encoding=rh.global_encoding & 0x3F, guid=hdr.guid,
+                       creation_day=hdr.creation_day, creation_year=hdr.creation_year, point_format=out_pf,
+                       scale=hdr.scale, offset=hdr.offset, vlrs=vlrs, evlrs=evlrs, eb_size=eb_size)
+    post_layout = [(nm, kinds[nm] if nm != "NIRe" else "int") for nm in out_names]
+    stats_xyz = StatsSet([("X", "dbl"), ("Y", "dbl"), ("Z", "dbl")], n) if shift is not None else None
+    post_range = None
+    try:
+        for raw in iter_raw_chunks(hdr, res.chunk_points(hdr.record_length)):
+            cols = decode_points(hdr, raw)
+            if move_nir:
+                cols["NIRe"] = cols.pop("NIR")
+            for a in rem:
+                cols.pop(a, None)
+            if shift is not None:
+                cols["X"] = cols["X"] - shift[0]
+                cols["Y"] = cols["Y"] - shift[1]
+                cols["Z"] = cols["Z"] - shift[2]
+                stats_xyz.add_chunk(cols)
+                pr = (float(cols["X"].min()), float(cols["Y"].min()), float(cols["X"].max()), float(cols["Y"].max()))
+                post_range = pr if post_range is None else (min(post_range[0], pr[0]), min(post_range[1], pr[1]),
+                                                             max(post_range[2], pr[2]), max(post_range[3], pr[3]))
+            rec, Xi, Yi, Zi, rn = encode_points(cols, out_pf, hdr, eb_layout, eb_size)
+            writer.write_records(rec, Xi, Yi, Zi, rn)
+    finally:
+        writer.close()
+
+    if is_transformable:
+        write_geojson(os.path.join(output_folder, fname + "_convex_hull_wgs84.GeoJSON"),
+                      fname + "_convex_hull_wgs84", convex_hull_wgs84)
+        log.info("CRS is valid and transformable and the convex hull was written to convex_hull_wgs84.GeoJSON")
+    log.info(f"File {fname} is valid and has been written to {output_file}.")
+    log.info("Writing Lasinfo for pointcloud before and after standardization.")
+
+    # ------------------------------------------------------------- metadata
+    pre = las_info(stats_pre, names, (xr[0], yr[0], xr[1], yr[1]), n, crs_in)
+    if stats_xyz is not None:
+        for c in stats_xyz.cols:
+            stats_pre.by_name[c.name + "__post"] = c
+        post_names = [nm + "__post" if nm in ("X", "Y", "Z") else nm for nm in out_names]
+        bbox_post = post_range
+    else:
+        post_names = out_names
+        bbox_post = (xr[0], yr[0], xr[1], yr[1])
+    if move_nir:
+        stats_pre.by_name["NIRe"] = stats_pre.by_name["NIR"]
+    post_stats = RList([_renamed(stats_pre.by_name[nm], nm.replace("__post", "")) for nm in post_names])
+    post = RList.named([
+        ("bbox", RList.named([("xmin", RVec("dbl", [bbox_post[0]])), ("ymin", RVec("dbl", [bbox_post[1]])),
+                              ("xmax", RVec("dbl", [bbox_post[2]])), ("ymax", RVec("dbl", [bbox_post[3]]))])),
+        ("point_count", RVec("int", [n])),
+        ("crs", crs_json(crs_out)),
+        ("dimensions", post_stats),
+    ])
+    pre.items.append(RVec("lgl", [False]))
+    pre.names.append("standardized")
+    post.items.append(RVec("lgl", [True]))
+    post.names.append("standardized")
+    doc = RList.named([("before_standardization", pre), ("after_standardization", post)])
+    with open(metadata_tmp_path, "w", encoding="utf-8") as fh:
+        fh.write(dumps_pretty(doc) + "\n")
+    os.replace(metadata_tmp_path, metadata_path)
+
+
+def _renamed(cs, name):
+    rl = cs.to_rlist()
+    rl.items[0] = RVec("chr", [name])
+    return rl
+
+
+def _reservoir_idx(rng, seen, m, k, have):
+    return ()
+
+
+_F32_0006 = np.float64(np.float32(0.006))
+
+
+def encode_points(cols: dict, pf: int, hdr, eb_layout, eb_size: int):
+    """Build raw point records the way rlas C_writer fills LASpoint (no compression)."""
+    n = cols["X"].shape[0]
+    rl = BASE_RECORD_LENGTH[pf] + eb_size
+    rec = np.zeros((n, rl), dtype=np.uint8)
+    flat = rec.reshape(-1)
+
+    def put(off: int, arr: np.ndarray, dt: str):
+        v = np.ndarray((n,), dtype=np.dtype(dt), buffer=flat, offset=off, strides=(rl,))
+        v[...] = arr
+
+    sx, sy, sz = hdr.scale
+    ox, oy, oz = hdr.offset
+    Xi = quantize_coord(cols["X"], ox, sx)
+    Yi = quantize_coord(cols["Y"], oy, sy)
+    Zi = quantize_coord(cols["Z"], oz, sz)
+    put(0, Xi, "<i4")
+    put(4, Yi, "<i4")
+    put(8, Zi, "<i4")
+
+    def g(name, default=0):
+        return cols.get(name, None)
+
+    def u8(a):
+        return (np.asarray(a, dtype=np.int64) & 0xFF).astype(np.uint8)
+
+    if "Intensity" in cols:
+        put(12, (cols["Intensity"].astype(np.int64) & 0xFFFF).astype(np.uint16), "<u2")
+    ext = pf >= 6 and hdr.version_minor >= 4
+    zeros = np.zeros(n, dtype=np.int64)
+    rn_out = np.zeros(n, dtype=np.int64)
+    if not ext:
+        rn = np.minimum(u8(g("ReturnNumber") if "ReturnNumber" in cols else zeros), 7).astype(np.int64)
+        nr = np.minimum(u8(g("NumberOfReturns") if "NumberOfReturns" in cols else zeros), 7).astype(np.int64)
+        sd = u8(cols["ScanDirectionFlag"]).astype(np.int64) & 1 if "ScanDirectionFlag" in cols else zeros
+        ed = u8(cols["EdgeOfFlightline"]).astype(np.int64) & 1 if "EdgeOfFlightline" in cols else zeros
+        b14 = (rn & 7) | ((nr & 7) << 3) | (sd << 6) | (ed << 7)
+        cl = u8(cols["Classification"]).astype(np.int64) if "Classification" in cols else zeros
+        cl = np.where(cl < 32, cl, 0)  # set_classification ignores >= 32
+        sy_ = cols["Synthetic_flag"].astype(np.int64) if "Synthetic_flag" in cols else zeros
+        kp = cols["Keypoint_flag"].astype(np.int64) if "Keypoint_flag" in cols else zeros
+        wh = cols["Withheld_flag"].astype(np.int64) if "Withheld_flag" in cols else zeros
+        b15 = (cl & 31) | (sy_ << 5) | (kp << 6) | (wh << 7)
+        put(14, b14.astype(np.uint8), "u1")
+        put(15, b15.astype(np.uint8), "u1")
+        if "ScanAngleRank" in cols:
+            put(16, (cols["ScanAngleRank"].astype(np.int64) & 0xFF).astype(np.uint8), "u1")
+        if "UserData" in cols:
+            put(17, u8(cols["UserData"]), "u1")
+        if "PointSourceID" in cols:
+            put(18, (cols["PointSourceID"].astype(np.int64) & 0xFFFF).astype(np.uint16), "<u2")
+        if pf in (1, 3, 4, 5) and "gpstime" in cols:
+            put(20, cols["gpstime"], "<f8")
+        rgb_off = {2: 20, 3: 28, 5: 28}.get(pf)
+        nir_off = None
+        rn_out = rn
+    else:
+        rn = u8(cols["ReturnNumber"]).astype(np.int64) if "ReturnNumber" in cols else zeros
+        nr = u8(cols["NumberOfReturns"]).astype(np.int64) if "NumberOfReturns" in cols else zeros
+        put(14, ((rn & 15) | ((nr & 15) << 4)).astype(np.uint8), "u1")
+        sy_ = cols["Synthetic_flag"].astype(np.int64) if "Synthetic_flag" in cols else zeros
+        kp = cols["Keypoint_flag"].astype(np.int64) if "Keypoint_flag" in cols else zeros
+        wh = cols["Withheld_flag"].astype(np.int64) if "Withheld_flag" in cols else zeros
+        ov = cols["Overlap_flag"].astype(np.int64) if "Overlap_flag" in cols else zeros
+        ch = (u8(cols["ScannerChannel"]).astype(np.int64) & 3) if "ScannerChannel" in cols else zeros
+        sd = u8(cols["ScanDirectionFlag"]).astype(np.int64) & 1 if "ScanDirectionFlag" in cols else zeros
+        ed = u8(cols["EdgeOfFlightline"]).astype(np.int64) & 1 if "EdgeOfFlightline" in cols else zeros
+        b15 = sy_ | (kp << 1) | (wh << 2) | ((ov & 1) << 3) | (ch << 4) | (sd << 6) | (ed << 7)
+        put(15, b15.astype(np.uint8), "u1")
+        if "Classification" in cols:
+            put(16, u8(cols["Classification"]), "u1")
+        if "UserData" in cols:
+            put(17, u8(cols["UserData"]), "u1")
+        if "ScanAngle" in cols:
+            # (I16)((ESA[j]/0.006f)): double division, truncation toward zero
+            q = np.trunc(cols["ScanAngle"] / _F32_0006).astype(np.int64)
+            put(18, (q & 0xFFFF).astype(np.uint16), "<u2")
+        if "PointSourceID" in cols:
+            put(20, (cols["PointSourceID"].astype(np.int64) & 0xFFFF).astype(np.uint16), "<u2")
+        if "gpstime" in cols:
+            put(22, cols["gpstime"], "<f8")
+        rgb_off = 30 if pf in (7, 8, 10) else None
+        nir_off = 36 if pf in (8, 10) else None
+        rn_out = rn
+    if rgb_off is not None:
+        for k, c in enumerate(("R", "G", "B")):
+            if c in cols:
+                put(rgb_off + 2 * k, (cols[c].astype(np.int64) & 0xFFFF).astype(np.uint16), "<u2")
+    if nir_off is not None and "NIR" in cols:
+        put(nir_off, (cols["NIR"].astype(np.int64) & 0xFFFF).astype(np.uint16), "<u2")
+    base = BASE_RECORD_LENGTH[pf]
+    for eb, dt0, start, has_nd, nd, offset, scale in eb_layout:
+        v = eb_encode(cols[eb.name], dt0, offset, scale, has_nd, nd)
+        put(base + start, v, v.dtype.str)
+    return rec, Xi, Yi, Zi, rn_out
+
+
+def write_geojson(path: str, layer: str, ring: np.ndarray) -> None:
+    coords = ", ".join(f"[ {repr(float(x))}, {repr(float(y))} ]" for x, y in ring)
+    txt = ('{\n"type": "FeatureCollection",\n'
+           f'"name": "{layer}",\n'
+           '"crs": { "type": "name", "properties": { "name": "urn:ogc:def:crs:OGC:1.3:CRS84" } },\n'
+           '"features": [\n'
+           '{ "type": "Feature", "properties": { }, "geometry": { "type": "Polygon", "coordinates": [ [ '
+           + coords + ' ] ] } }\n]\n}\n')
+    if os.path.exists(path):
+        os.remove(path)
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(txt)
+
+
+class _CheckAcc:
+    """The subset of lidR::las_check() diagnostics that is cheap to stream."""
+
+    def __init__(self, names):
+        self.names = names
+        self.below0 = 0
+        self.n = 0
+        self.zero_counts = {k: 0 for k in ("gpstime", "PointSourceID", "ScanDirectionFlag", "EdgeOfFlightline")}
+        self.ground = 0
+        self.flags = {"Withheld_flag": 0, "Synthetic_flag": 0, "Keypoint_flag": 0}
+        self.userdata_nonzero = 0
+        self.has_na: dict[str, bool] = {}
+        self.cells: dict[tuple[int, int], float] = {}
+
+    def add(self, cols):
+        self.n += cols["X"].shape[0]
+        self.below0 += int((cols["Z"] < 0).sum())
+        for k in self.zero_counts:
+            if k in cols:
+                self.zero_counts[k] += int((cols[k] == 0).sum())
+        if "Classification" in cols:
+            self.ground += int((cols["Classification"] == 2).sum())
+        for k in self.flags:
+            if k in cols:
+                self.flags[k] += int(cols[k].sum())
+        if "UserData" in cols:
+            self.userdata_nonzero += int((cols["UserData"] != 0).sum())
+        for k, v in cols.items():
+            if v.dtype.kind == "f":
+                if np.isnan(v).any():
+                    self.has_na[k] = True
+            elif v.dtype == np.int32:
+                if (v == INT_NA).any():
+                    self.has_na[k] = True
+
+    def messages(self, hdr, crs, stats):
+        errors, warnings, infos = [], [], []
+        nas = [k for k in self.names if self.has_na.get(k)]
+        if nas:
+            errors.append("The following attributes contain NAs: " + ", ".join(nas))
+        if not hdr.wkt_bit:
+            code = geo.header_epsg(hdr)
+            if code != 0 and geo.crs_from_epsg(code).is_na:
+                errors.append(f"EPSG code {code} unknown")
+        else:
+            w = geo.header_wkt(hdr)
+            if w != "" and geo.crs_from_wkt(w).is_na:
+                errors.append("WKT OGC CS not parsed")
+        if self.below0 > 0:
+            warnings.append(f"{self.below0} points below 0")
+        for k in ("gpstime", "PointSourceID", "ScanDirectionFlag", "EdgeOfFlightline"):
+            if k in self.names and self.zero_counts[k] == self.n:
+                infos.append(f"'{k}' attribute is not populated")
+        for k, label in (("Withheld_flag", "withheld"), ("Synthetic_flag", "synthetic"), ("Keypoint_flag", "keypoint")):
+            if self.flags[k] > 0:
+                infos.append(f"{self.flags[k]} points flagged '{label}'")
+        if "UserData" in self.names and self.userdata_nonzero > 0:
+            infos.append(f"{self.userdata_nonzero} points have a non 0 UserData attribute. This probably has a meaning")
+        if "Classification" in self.names:
+            infos.append("The point cloud is ground classified" if self.ground > 0 else "The point cloud is not ground classified")
+        return errors, warnings, infos

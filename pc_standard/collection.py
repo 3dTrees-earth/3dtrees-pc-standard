@@ -1,0 +1,376 @@
+"""Port of src/run_collection.R (3dtrees-pc-standard 1.2.1)."""
+from __future__ import annotations
+
+import math
+import os
+import re
+
+import numpy as np
+
+from . import geo
+from .lasio import column_layout, decode_points, iter_raw_chunks, read_header
+from .resources import Resources
+from .rjson import NULL, RDataFrame, RList, RVec, dumps_pretty
+from .single import RError
+from .stats import StatsSet
+
+R_CLASS = {"dbl": "numeric", "int": "integer", "lgl": "logical"}
+
+
+def list_las_files(folder: str) -> list[str]:
+    """list.files(f, pattern = "\\.la[sz]$", full.names = TRUE, ignore.case = TRUE)."""
+    if not os.path.isdir(folder):
+        return []
+    names = [n for n in os.listdir(folder) if re.search(r"\.la[sz]$", n, flags=re.IGNORECASE)]
+    names.sort(key=r_collate_key)
+    return [os.path.join(folder, n) for n in names]
+
+
+def r_collate_key(s: str):
+    """Approximation of glibc en_US.UTF-8 collation used by R's sort() in the image."""
+    base = "".join(ch for ch in s.lower() if ch.isalnum())
+    return (base, s.swapcase())
+
+
+def r_format_num(x: float, digits: int = 7) -> str:
+    """R ``format(x, digits = 7)`` of one double (as used by sf's st_as_text)."""
+    if x != x:
+        return "NaN"
+    if math.isinf(x):
+        return "Inf" if x > 0 else "-Inf"
+    if x == 0:
+        return "0"
+    neg = x < 0
+    a = abs(x)
+    s = "%.*e" % (digits - 1, a)
+    mant, exp = s.split("e")
+    kp = int(exp)
+    mdigits = mant.replace(".", "").rstrip("0")
+    nsig = max(1, len(mdigits))
+    if kp >= 0:
+        rgt = max(0, nsig - kp - 1)
+        left = kp + 1
+    else:
+        rgt = nsig - kp - 1
+        left = 1
+    wf = neg + left + (rgt + 1 if rgt > 0 else 0)
+    we = neg + (nsig + 1 if nsig > 1 else 1) + (5 if abs(kp) >= 100 else 4)
+    if wf <= we:
+        return "%.*f" % (rgt, x)
+    m = "%.*e" % (nsig - 1, x)
+    mm, ee = m.split("e")
+    e = int(ee)
+    return f"{mm}e{'+' if e >= 0 else '-'}{abs(e):02d}"
+
+
+def multipolygon_wkt(rings: list[np.ndarray]) -> str:
+    parts = []
+    for r in rings:
+        parts.append("((" + ", ".join(f"{r_format_num(float(x))} {r_format_num(float(y))}" for x, y in r) + "))")
+    return "MULTIPOLYGON (" + ", ".join(parts) + ")"
+
+
+def crs_list_json(c: geo.Crs) -> RList:
+    return RList.named([("input", RVec("chr", [c.input])), ("wkt", RVec("chr", [c.wkt]))])
+
+
+def sphere_centroid(rings: list[np.ndarray]) -> tuple[float, float]:
+    """Centroid of lon/lat polygons on the sphere (s2 area centroid, small-triangle form)."""
+    total = np.zeros(3)
+    for r in rings:
+        lon = np.radians(r[:, 0])
+        lat = np.radians(r[:, 1])
+        v = np.column_stack([np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)])
+        a = v[0]
+        for i in range(1, len(v) - 1):
+            b, c = v[i], v[i + 1]
+            # signed area-weighted centroid of triangle (a, b, c)
+            cr = np.cross(b - a, c - a)
+            area = np.dot(cr, (a + b + c) / 3.0) / 2.0
+            total += area * (a + b + c) / 3.0
+    nrm = np.linalg.norm(total)
+    if nrm == 0:
+        raise ValueError("degenerate")
+    total /= nrm
+    return math.degrees(math.atan2(total[1], total[0])), math.degrees(math.asin(max(-1.0, min(1.0, total[2]))))
+
+
+def is_valid_wgs84_point(lon, lat) -> bool:
+    try:
+        lon = float(lon)
+        lat = float(lat)
+    except (TypeError, ValueError):
+        return False
+    return math.isfinite(lon) and math.isfinite(lat) and -180 <= lon <= 180 and -90 <= lat <= 90
+
+
+def run_collection(f: str, output_folder: str, approx_lon, approx_lat, res: Resources) -> None:
+    files = list_las_files(f)
+    files_info = []
+    for i, file in enumerate(files, start=1):
+        hdr = read_header(file)
+        layout = column_layout(hdr)
+        crs = geo.las_crs(hdr)
+        stats = StatsSet(layout, hdr.point_count)
+        hull = geo.HullAccumulator()
+        n = 0
+        for raw in iter_raw_chunks(hdr, res.chunk_points(hdr.record_length)):
+            cols = decode_points(hdr, raw)
+            stats.add_chunk(cols)
+            hull.add(cols["X"], cols["Y"])
+            n += raw.shape[0]
+        files_info.append({
+            "id": i, "f_name": os.path.basename(file), "crs": crs,
+            "attributes": [nm for nm, _ in layout], "attr_types": [R_CLASS[k] for _, k in layout],
+            "hull": hull.result(), "n_points": n, "stats": stats,
+        })
+    if not files_info:
+        raise RError("subscript out of bounds")
+
+    # 1) CRS homogeneity
+    crs_list = [fi["crs"] for fi in files_info]
+    crs_epsg = [c.epsg for c in crs_list]
+    unique_epsg = list(dict.fromkeys(crs_epsg))
+    labels = [c.label() for c in crs_list]
+    homogeneous_crs = len(set(labels)) == 1
+
+    # 2) attribute names
+    attr_names_list = [fi["attributes"] for fi in files_info]
+    ref_attr_names = attr_names_list[0]
+    homogeneous_attr_names = all(x == ref_attr_names for x in attr_names_list)
+    all_attr_names = sorted(set(a for x in attr_names_list for a in x), key=r_collate_key)
+    common = list(ref_attr_names)
+    for x in attr_names_list[1:]:
+        common = [a for a in dict.fromkeys(common) if a in x]
+    common = list(dict.fromkeys(common))
+    non_overlapping = [a for a in all_attr_names if a not in common]
+
+    stat_tables = [{c.name: c.result() for c in fi["stats"].cols} for fi in files_info]
+
+    only_na = []
+    for a in all_attr_names:
+        nv = []
+        for t in stat_tables:
+            nv.append(t[a]["n"][1] if a in t else 0)
+        if all(v is None for v in nv):
+            only_na.append(a)
+    zero_attr = []
+    for a in all_attr_names:
+        all_zero = True
+        for t in stat_tables:
+            if a in t:
+                st = t[a]
+                nn = st["n"][1]
+                if nn is not None and nn > 0:
+                    av = st["average"][1]
+                    sd = st["stddev"][1]
+                    if av is None:
+                        raise RError("missing value where TRUE/FALSE needed")
+                    if av != 0:
+                        all_zero = False
+                        break
+                    if sd is None:
+                        raise RError("missing value where TRUE/FALSE needed")
+                    if sd != 0:
+                        all_zero = False
+                        break
+        if all_zero:
+            zero_attr.append(a)
+    non_na_attr = [a for a in all_attr_names if a not in only_na]
+    non_na_0_attr = [a for a in non_na_attr if a not in zero_attr]
+
+    # 3) attribute types
+    ref_types = dict(zip(files_info[0]["attributes"], files_info[0]["attr_types"]))
+    homogeneous_attr_types = all(
+        all(dict(zip(fi["attributes"], fi["attr_types"])).get(k) == v for k, v in ref_types.items())
+        for fi in files_info)
+
+    # 4) polygons, overlaps
+    import shapely
+
+    rings = [np.vstack([fi["hull"], fi["hull"][:1]]) for fi in files_info]
+    polys = [shapely.Polygon(r) for r in rings]
+    if homogeneous_crs:
+        c0 = crs_list[0]
+        if geo.is_longlat(c0):
+            buf_m1 = [_geodesic_buffer(p, -1.0) for p in polys]
+            buf_100 = [_geodesic_buffer(p, 100.0) for p in polys]
+        else:
+            buf_m1 = [shapely.buffer(p, -1.0, quad_segs=30) for p in polys]
+            buf_100 = [shapely.buffer(p, 100.0, quad_segs=30) for p in polys]
+        k = len(polys)
+        any_overlap = any(shapely.overlaps(buf_m1[a], polys[b]) for a in range(k) for b in range(k) if a != b)
+        all_disjoint = all(a == b or shapely.disjoint(buf_100[a], polys[b]) for a in range(k) for b in range(k))
+    else:
+        any_overlap = None
+        all_disjoint = None
+
+    # 5) geometry and centroid
+    geometry_rings = rings
+    mp_is_wgs84 = False
+    mp_available = False
+    src_epsg = crs_list[0].epsg
+    if homogeneous_crs and src_epsg is not None:
+        geometry_crs = f"EPSG:{src_epsg}"
+    elif homogeneous_crs:
+        geometry_crs = "LOCAL_OR_UNKNOWN"
+    else:
+        geometry_crs = "MIXED_OR_UNKNOWN"
+    geometry_source = "source"
+    wgs_rings = None
+    if homogeneous_crs:
+        mp_available = True
+        c0 = crs_list[0]
+        if not c0.is_na and _transformable(c0):
+            try:
+                t = geo.transformer(c0, 4326)
+                wr = []
+                for r in rings:
+                    lon, lat = t.transform(r[:, 0], r[:, 1], errcheck=True)
+                    wr.append(np.column_stack([lon, lat]))
+                if all(is_valid_wgs84_point(x, y) for r in wr for x, y in r):
+                    wgs_rings = wr
+                    mp_is_wgs84 = True
+                    geometry_rings = wr
+                    geometry_crs = "EPSG:4326"
+                    geometry_source = "wgs84_transform"
+            except Exception:  # noqa: BLE001
+                pass
+    mp_wkt = multipolygon_wkt(wgs_rings if mp_is_wgs84 else rings) if mp_available else None
+
+    if is_valid_wgs84_point(approx_lon, approx_lat):
+        centroid = RList.named([("longitude", RVec("dbl", [float(approx_lon)])),
+                                ("latitude", RVec("dbl", [float(approx_lat)])),
+                                ("crs", RVec("chr", ["EPSG:4326"])), ("source", RVec("chr", ["approximate_input"])),
+                                ("available", RVec("lgl", [True]))])
+    else:
+        centroid = None
+        if mp_is_wgs84:
+            try:
+                lon, lat = sphere_centroid(wgs_rings)
+                if is_valid_wgs84_point(lon, lat):
+                    centroid = _centroid(lon, lat, "geometry")
+            except Exception:  # noqa: BLE001
+                centroid = None
+            if centroid is None:
+                allp = np.vstack(wgs_rings)
+                lon = (allp[:, 0].min() + allp[:, 0].max()) / 2
+                lat = (allp[:, 1].min() + allp[:, 1].max()) / 2
+                if is_valid_wgs84_point(lon, lat):
+                    centroid = _centroid(lon, lat, "geometry_bbox")
+        if centroid is None:
+            centroid = RList.named([("longitude", RVec("dbl", [None])), ("latitude", RVec("dbl", [None])),
+                                    ("crs", RVec("chr", ["EPSG:4326"])), ("source", RVec("chr", ["unavailable"])),
+                                    ("available", RVec("lgl", [False]))])
+
+    # 6) global attribute statistics
+    gstats = []
+    for a in non_na_0_attr:
+        nv, sv, qv = [], [], []
+        for fi, t in zip(files_info, stat_tables):
+            if a in t:
+                st = t[a]
+                nv.append(st["n"][1])
+                sv.append(st["sumofvals"][1])
+                qv.append(st["sumofsqvals"][1])
+            else:
+                nv.append(0)
+                sv.append(0.0)
+                qv.append(0.0)
+        N = _ld_sum(nv)
+        if N is None:
+            raise RError("missing value where TRUE/FALSE needed")
+        if N == 0:
+            mean = var = sd = None
+        else:
+            s1 = _ld_sum(sv)
+            s2 = _ld_sum(qv)
+            mean = None if s1 is None else s1 / N
+            var = None if (s2 is None or mean is None) else (s2 / N) - mean * mean
+            sd = None if var is None or var < 0 else math.sqrt(var)
+        gstats.append(RList.named([("name", RVec("chr", [a])), ("n_total", RVec("dbl", [N])),
+                                   ("mean", RVec("dbl", [mean])), ("variance", RVec("dbl", [var])),
+                                   ("stddev", RVec("dbl", [sd]))]))
+
+    # JSON
+    files_json = []
+    for fi, ring in zip(files_info, geometry_rings):
+        files_json.append(RList.named([
+            ("id", RVec("dbl", [float(fi["id"])])),
+            ("f_name", RVec("chr", [fi["f_name"]])),
+            ("crs", crs_list_json(fi["crs"])),
+            ("attributes", RVec("chr", fi["attributes"])),
+            ("attr_types", RVec("chr", fi["attr_types"])),
+            ("concave_hull", RDataFrame([("X", RVec("dbl", list(map(float, ring[:, 0])))),
+                                         ("Y", RVec("dbl", list(map(float, ring[:, 1]))))])),
+            ("n_points", RVec("int", [fi["n_points"]])),
+            ("attribute_stats", fi["stats"].to_rlist()),
+            ("concave_hull_crs", RVec("chr", [geometry_crs])),
+            ("concave_hull_source", RVec("chr", [geometry_source])),
+            ("concave_hull_available", RVec("lgl", [True])),
+        ]))
+    removeable = only_na + zero_attr
+    collection = RList.named([
+        ("n_tiles", RVec("int", [len(files_info)])),
+        ("homogeneous_crs", RVec("lgl", [homogeneous_crs])),
+        ("first_crs", crs_list_json(crs_list[0])),
+        ("crs_epsg_values", RVec("int", unique_epsg)),
+        ("homogeneous_attribute_names", RVec("lgl", [homogeneous_attr_names])),
+        ("reference_attribute_names", RVec("chr", ref_attr_names)),
+        ("homogeneous_attribute_types", RVec("lgl", [homogeneous_attr_types])),
+        ("reference_attribute_types", RVec("chr", files_info[0]["attr_types"])),
+        ("tiles_any_overlap", RVec("lgl", [any_overlap])),
+        ("tiles_all_disjoint", RVec("lgl", [all_disjoint])),
+        ("global_attribute_stats", RList(gstats)),
+        ("multipolygon_wkt", RVec("chr", [mp_wkt])),
+        ("multipolygon_crs", RVec("chr", [geometry_crs])),
+        ("multipolygon_source", RVec("chr", [geometry_source])),
+        ("multipolygon_available", RVec("lgl", [mp_available])),
+        ("multipolygon_wgs84_available", RVec("lgl", [mp_is_wgs84])),
+        ("centroid", centroid),
+        ("all_attribute_names", RVec("chr", all_attr_names)),
+        ("common_attribute_names", RVec("chr", common)),
+        ("non_overlapping_attributes", RVec("chr", non_overlapping)),
+        ("removeable_attributes", RVec("chr", removeable) if removeable else NULL),
+    ])
+    doc = RList.named([("collection", collection),
+                       ("files", RList(files_json, [fi["f_name"] for fi in files_info]))])
+    with open(os.path.join(output_folder, "collection_summary.json"), "w", encoding="utf-8") as fh:
+        fh.write(dumps_pretty(doc) + "\n")
+
+
+def _centroid(lon, lat, source):
+    return RList.named([("longitude", RVec("dbl", [float(lon)])), ("latitude", RVec("dbl", [float(lat)])),
+                        ("crs", RVec("chr", ["EPSG:4326"])), ("source", RVec("chr", [source])),
+                        ("available", RVec("lgl", [True]))])
+
+
+def _ld_sum(vals):
+    if any(v is None for v in vals):
+        return None
+    s = np.longdouble(0)
+    for v in vals:
+        s += np.longdouble(v)
+    return float(s)
+
+
+def _transformable(c: geo.Crs) -> bool:
+    try:
+        t = geo.transformer(c, 4326)
+        t.transform(0.0, 0.0, errcheck=True)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _geodesic_buffer(poly, dist):
+    """s2 buffer approximation for lon/lat polygons: buffer in a local azimuthal projection."""
+    import shapely
+    from shapely.ops import transform as sh_transform
+
+    pyproj = geo._pyproj()
+    c = poly.centroid
+    aeqd = pyproj.CRS.from_proj4(f"+proj=aeqd +lat_0={c.y} +lon_0={c.x} +datum=WGS84 +units=m")
+    fwd = pyproj.Transformer.from_crs(4326, aeqd, always_xy=True).transform
+    inv = pyproj.Transformer.from_crs(aeqd, 4326, always_xy=True).transform
+    return sh_transform(inv, shapely.buffer(sh_transform(fwd, poly), dist, quad_segs=30))

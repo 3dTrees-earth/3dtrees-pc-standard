@@ -89,6 +89,7 @@ def main(argv=None) -> int:
 
     from .rlog import RLogger
     from .single import RError
+    from .validate import Rejected
 
     rem = args.removeable_attributes
     if isinstance(rem, str):
@@ -105,6 +106,9 @@ def main(argv=None) -> int:
         else:
             sys.stderr.write("Error: Method not recognized. Use 'single_file' or 'collection'\nExecution halted\n")
             return 1
+    except Rejected as e:
+        sys.stderr.write(f"Error: {e}\nExecution halted\n")
+        return 1
     except RError as e:
         msg = str(e)
         sys.stderr.write((msg if msg.startswith("Error") else f"Error: {msg}") + "\nExecution halted\n")

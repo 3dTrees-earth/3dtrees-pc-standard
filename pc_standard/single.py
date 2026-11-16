@@ -55,6 +55,9 @@ def _check_scale(s: float) -> bool:
 
 def run_single(f: str, output_folder: str, min_density: int, removeable_attributes, log: RLogger,
                res: Resources) -> None:
+    from .validate import Rejected, check_input
+
+    check_input(f)  # 1.3.0: reject unusable input before anything is written
     fname = os.path.basename(f)
     import re
     fname = re.sub(r"\.las$|\.laz$", "", fname, count=1)
@@ -72,6 +75,20 @@ def run_single(f: str, output_folder: str, min_density: int, removeable_attribut
         os.remove(metadata_tmp_path)
         log.warn(f"Temporary metadata {metadata_tmp_path} already existed and has been removed.")
     log.to_file(log_path)
+    try:
+        _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_tmp_path, min_density,
+                         removeable_attributes, log, res)
+    except Rejected:
+        for p in (log_path, metadata_tmp_path, metadata_path, os.path.join(output_folder, fname + ".laz"),
+                  os.path.join(output_folder, fname + "_convex_hull_wgs84.GeoJSON")):
+            if os.path.exists(p):
+                os.remove(p)
+        raise
+
+
+def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_tmp_path, min_density,
+                     removeable_attributes, log, res):
+    from .validate import Rejected
     log.info(f"Attempting to read file directly: {f}")
     log.info(f"File size: {os.path.getsize(f)} bytes")
     log.info(f"Loading data from {f}...")
@@ -99,7 +116,11 @@ def run_single(f: str, output_folder: str, min_density: int, removeable_attribut
     chk = _CheckAcc(names)
     n_read = 0
     pool = ThreadPoolExecutor(max_workers=max(1, res.cores))
-    for raw, cols in iter_decoded(hdr, res.chunk_points(hdr.record_length)):
+    try:
+        chunks = list_free_iter(iter_decoded(hdr, res.chunk_points(hdr.record_length)))
+    except Exception as e:  # noqa: BLE001
+        raise Rejected(f"The point data cannot be decoded; the file is truncated or corrupt ({e}).") from e
+    for raw, cols in chunks:
         m = raw.shape[0]
         n_read += m
         X, Y, Z = cols["X"], cols["Y"], cols["Z"]
@@ -234,9 +255,6 @@ def run_single(f: str, output_folder: str, min_density: int, removeable_attribut
     log.info(f"Point cloud contains RGB values: {'TRUE' if has_rgb else 'FALSE'}")
 
     # -------------------------------------------------------------- validity
-    for ax, s in zip("XYZ", hdr.scale):
-        if not _check_scale(s):
-            raise RError(f"Invalid header: {ax} scale factors should be factor ten of 0.1 or 0.5 or 0.25 not {r_num(s)}")
     if hdr.creation_day > 366:
         raise RError("Invalid header: File Creation Day of Year invalid")
     if out_pf in (4, 5):
@@ -311,6 +329,23 @@ def run_single(f: str, output_folder: str, min_density: int, removeable_attribut
     with open(metadata_tmp_path, "w", encoding="utf-8") as fh:
         fh.write(dumps_pretty(doc) + "\n")
     os.replace(metadata_tmp_path, metadata_path)
+
+
+def list_free_iter(it):
+    """Wrap a chunk iterator so decoding errors surface as exceptions of the first next()."""
+    first = []
+    try:
+        first.append(next(it))
+    except StopIteration:
+        return iter(())
+    def gen():
+        yield first[0]
+        try:
+            yield from it
+        except Exception as e:  # noqa: BLE001
+            from .validate import Rejected
+            raise Rejected(f"The point data cannot be decoded; the file is truncated or corrupt ({e}).") from e
+    return gen()
 
 
 def _renamed(cs, name):

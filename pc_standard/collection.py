@@ -147,7 +147,11 @@ def run_collection(f: str, output_folder: str, approx_lon, approx_lat, res: Reso
     files = list_las_files(f)
     files_info = []
     for i, file in enumerate(files, start=1):
-        hdr = read_header(file)
+        from .validate import Rejected, check_input
+        try:
+            hdr = check_input(file)
+        except Rejected as e:
+            raise Rejected(f"{os.path.basename(file)}: {e}") from e
         if hdr.point_format in (4, 5, 9, 10):
             raise RError("Error in data.table::uniqueN(vec, na.rm = TRUE) : x must be an atomic vector or a data.frame/data.table")
         layout = column_layout(hdr)

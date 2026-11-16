@@ -1,0 +1,45 @@
+# Changelog
+
+## 1.3.0 (unreleased)
+
+Rewritten in Python (the 1.2.1 R code stays in `src/`, its image in `Dockerfile.r-1.2.1`).
+
+### Fixed
+- The land check never failed: `length(st_within())` counts query points, not matches. The new plausibility test uses real point-in-polygon checks.
+- Flags of the first points could be random (rlas `std::vector<bool>` bug); flags are now copied exactly.
+- Extended scan angles changed by ±0.006° on write; they are now copied exactly.
+- Unsigned 32-bit extra bytes of 2³¹ or more were written as 0; extra bytes now keep their type and value.
+- The 0,0,0 shift for clouds without a CRS wrapped coordinates by 2³² × scale and wrote a fake EPSG:4978. Coordinates are now kept and LOCAL_CS is written (3DT-663, 3DT-1293, 3DT-1262).
+- 1.2.1 crashed on:
+  - point formats 4, 5, 9 and 10 (now written as 6/7/8 without waveform packets);
+  - scale factors outside {1, 0.5, 0.25}·10⁻ᵏ;
+  - a geographic CRS over projected coordinates;
+  - one-point tiles in collections.
+- `crs_epsg_values` turned into strings when one file had no CRS; it is now integers with `null` for none.
+
+### Added
+- Input rejection with one clear sentence and no output (3DT-2048, 3DT-2585).
+- CRS reader:
+  - reads WKT records with the bit unset, WKT in EVLRs, GeoKeys next to an empty WKT, user-defined GeoKeys and GeoTIFF citations;
+  - repairs TOWGS84, the "Meter" angle unit and compound CRSs;
+  - identifies EPSG codes (3DT-2668, 3DT-1946, 3DT-1297, 3DT-2612).
+- CRS plausibility test: area of use, land, units.
+- `--source-crs` and `--source-crs-origin detected|uploader` (3DT-2611).
+- Conversion of geographic, Earth-centred and feet coordinates to UTM, and a stop for Earth-centred coordinates without a CRS (3DT-2288, 3DT-1563).
+- LAS 1.4 writer:
+  - PF 6/7/8, one WKT record;
+  - array extra bytes split, undocumented bytes dropped and listed;
+  - return numbers clamped, GPS bit set from the values;
+  - read-back verification (3DT-2840, 3DT-1972).
+- Exact median, q05, q95 and distinct at any point count, per file and per collection (3DT-2438, 3DT-1962).
+- Collection gate on the standardized outputs: PROJ CRS equality, local/georeferenced mix, distant tiles (3DT-2273, 3DT-1737).
+- Metadata `tool_version`, `crs`, `repairs`, `conversion`, `resources` and per-step `steps` (wall time, busy cores, peak RSS).
+- Resources from `GALAXY_SLOTS`/`GALAXY_MEMORY_MB`, streaming in chunks; memory stays flat with file size.
+
+### Changed
+- The output is always LAS 1.4 (PF 6/7/8). The `after_standardization` statistics describe the written file.
+- In the `crs` text fields, `input` names the identified EPSG code.
+
+## 1.2.1
+
+- R implementation (lidR 4.3.2, rlas 1.9.5). See `compare/REPORT.md` for its exact behaviour, reproduced by the faithful Python port on the branch `port-python-1.2.1`.

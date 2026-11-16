@@ -1,213 +1,153 @@
-# 3DTrees LAS/LAZ Validation and Standardization Tool
+# 3Dtrees point cloud standardization (pc-standard) 1.3.0
 
-This repository provides a command‑line tool (with a Docker image) to:
+`pc-standard` checks and standardizes LAS/LAZ point clouds for the 3Dtrees platform. It runs in two modes:
 
-- **Validate and standardize single LAS/LAZ point clouds**, and  
-- **Check consistency and basic quality of LAS/LAZ collections** (tile sets),
+* **single file**: it reads one cloud, finds and checks its coordinate reference system (CRS), converts the coordinates when needed, and writes a LAS 1.4 LAZ, a metadata JSON, a JSON-lines log and the convex hull in WGS 84.
+* **collection**: it summarises a folder of clouds and checks that they belong together (the "gate").
 
-with a focus on LiDAR / TLS datasets for tree and forest applications.
+1.3.0 is written in Python. The R implementation of 1.2.1 (`src/*.R`) is kept for reference, its image is built from `Dockerfile.r-1.2.1`, and a faithful Python port of it is on the branch `port-python-1.2.1`.
 
-The core logic is written in R version 4.5 using [`lidR`](https://github.com/r-lidar/lidR),  [`sf`](https://r-spatial.github.io/sf/), and [`jsonlite`](https://github.com/jeroen/jsonlite).  
-A ready‑to‑use Docker image is defined in the `Dockerfile`.
-
----
-
-## Features
-
-### Single‑file mode (`--method single_file`)
-
-For a single LAS/LAZ file, the tool:
-
-- Loads the file via `lidR::readLAS()`
-- Runs `lidR::las_check()` and logs errors, warnings, and messages
-- Fixes some header issues:
-  - If points lie outside the header bounding box, `las_update()` is applied
-- Checks basic geometry / plausibility:
-  - Reports extent in X, Y, and Z
-  - Warns if Z range is implausible (`< -100` or `> 5500`)
-- Computes point density:
-  - Via a convex hull of XY coordinates
-  - Warns if density is ≤ `--min-density` (points / m²)
-- Checks and fixes attributes:
-  - Computes per‑column statistics (`attribute_stats()`):  
-    counts, NA counts, distinct values, min / max / mean / median / SD, sums, etc.
-  - Validates LAS “Extra Bytes” definitions against actual R data types and hot‑fixes mismatches in the header
-  - Optionally **removes attributes** by name (`--removeable_attributes`)
-- Checks and handles CRS:
-  - Verifies that a CRS is defined
-  - Tries to transform a random sample to **EPSG:4978**
-  - Builds a convex hull polygon, transforms it to **EPSG:4326**, and checks:
-    - Longitude/latitude plausibility (inside world bounds)
-    - Whether the bounding box centroid lies on land  
-      (using `/src/geodata/ne_10m_land.shp` and `ne_10m_minor_islands.shp`)
-  - If CRS is not transformable or implausible:
-    - Logs an error
-    - Re‑offsets X, Y, Z so the cloud starts at (0, 0, 0)
-    - Assigns a **fake CRS EPSG:4978** (so that later processes still have a defined CRS)
-- Harmonizes point data format:
-  - If `Point Data Format ID > 7`, demotes it to **7**
-  - If a `NIR` channel exists, moves it to an Extra Byte (`NIRe`) and drops the original `NIR` column
-- Writes outputs:
-  - A **standardized `.laz`** file
-  - A **GeoJSON** convex hull in WGS84 (`*_convex_hull_wgs84.GeoJSON`) when CRS is usable
-  - A **JSON log file** with LAS metadata pre‑ and post‑standardization
-
----
-
-### Collection mode (`--method collection`)
-
-For a directory containing multiple LAS/LAZ files, the tool:
-
-1. **Scans the folder** for `*.las` and `*.laz` files.
-
-2. For each file:
-   - Reads the LAS/LAZ
-   - Stores:
-     - File ID and name
-     - CRS (`sf::st_crs`)
-     - Attribute names and R data types
-     - A convex hull of XY coordinates (sampled if extremely large)
-     - Number of points
-     - Per‑attribute statistics via `attribute_stats()` (as above)
-
-3. **Collection‑level checks**:
-
-   - **CRS homogeneity**
-     - Extracts CRS for each file and compares EPSG codes
-     - Reports whether all tiles share the same CRS
-
-   - **Attribute name homogeneity**
-     - Checks if all tiles have the same set and order of columns
-     - Computes:
-       - All attribute names (union)
-       - Common attribute names (intersection)
-       - Non‑overlapping attribute names (present only in some tiles)
-
-   - **Attribute content screening**
-     - Identifies attributes that are:
-       - **Only NA** in all tiles
-       - **Always zero** (mean = 0 and SD = 0 in every tile where they are present)
-     - Derives a set of **“removable” attributes**:  
-       attributes that are either all‑NA or constant zero across the collection
-
-   - **Attribute type homogeneity**
-     - Compares R classes of attributes against the first tile
-     - Reports whether types are consistent across the collection
-
-   - **Tile geometry / tiling sanity checks**  
-     (using convex hull polygons of each tile):
-     - Builds per‑tile `sf` polygons from the convex hulls
-     - Uses buffered geometry to:
-       - Detect overlaps (using `st_overlaps` on slightly **shrunk** polygons)
-       - Check whether tiles are (approximately) disjoint (using `st_disjoint` on slightly **expanded** polygons)
-
-   - **Concave hull / coverage map**
-     - Combines per‑tile polygons into a single `MULTIPOLYGON`
-       using `polygons_to_multipolygon()`
-     - If possible, transforms summary-facing tile hull coordinates and multipolygon WKT to **EPSG:4326**
-     - If the collection CRS is not transformable to **EPSG:4326**, writes the source/local
-       geometry and labels it with `multipolygon_crs`, `multipolygon_source`, and
-       per-file `concave_hull_crs`
-
-   - **Centroid**
-     - Computes a WGS84 centroid from the transformed collection multipolygon
-     - If optional `--approx-lon` and `--approx-lat` inputs are provided,
-       uses them as the trusted centroid instead of the calculated one
-
-   - **Global attribute statistics**
-     - For each attribute that has **non‑NA and non‑constant** values across the collection:
-       - Aggregates per‑tile statistics (`n`, sum, sum of squares)
-       - Computes global mean, variance, and standard deviation  
-         using `multi_tile_variance()`
-
-4. **Writes one JSON summary** per collection:
-   - `collection_summary.json` in `--output-dir`
-   - Structure:
-     - `collection`: collection‑level checks and stats
-       - `n_tiles`, CRS homogeneity, example CRS, EPSG codes
-       - Attribute name & type homogeneity
-       - All / common / non‑overlapping attribute names
-       - Lists of attributes that are only NA, only zeros, and suggested removable attributes
-       - Tile overlap/disjoint flags
-       - Global attribute statistics
-       - Multipolygon WKT of the coverage, labelled with its CRS/source
-       - WGS84 centroid with source (`geometry`, `approximate_input`, or
-         `unavailable`)
-     - `files`: per‑file entries
-       - `crs` (as a simple list), attributes, attribute types
-       - Per‑attribute stats, CRS-labelled convex hull coordinates, point counts, etc.
-
-This mode does **not** modify data; it is purely for validation and summary.
-
----
-
-## Python port (1.2.1, `pc_standard/`)
-
-`pc_standard/` is a Python port of this tool **as released in 1.2.1** (f5c2f44).
-It reproduces 1.2.1's behaviour, including its bugs, so that it can replace the R
-implementation without changing any output.  Fixes belong to 1.3.0 and are not
-part of this port.
+## Usage
 
 ```bash
-# same options as src/run.R
-python -m pc_standard --dataset-path ./input.laz --output-dir ./ --method single_file --min-density 10
-python -m pc_standard --dataset-path ./tiles/ --output-dir ./ --method collection --approx-location "(7.85, 47.99)"
-# Docker
-docker build -f Dockerfile.python -t pc-standard-py .
+docker build -t pc-standard:1.3.0 .
+docker run --rm -v $PWD:/data -w /data -e GALAXY_SLOTS=8 -e GALAXY_MEMORY_MB=16000 pc-standard:1.3.0 \
+    --dataset-path input.laz --output-dir out --method single_file
+docker run --rm -v $PWD:/data -w /data pc-standard:1.3.0 --dataset-path tiles/ --output-dir out --method collection
+# without Docker
+pip install numpy==2.1.3 lazrs==0.7.0 pyproj==3.7.0 shapely==2.0.6 pyshp==2.3.1
+PC_STANDARD_PROJ_DATA=/path/to/proj PC_STANDARD_GEODATA=geodata python -m pc_standard --dataset-path input.laz --output-dir out
 ```
 
-Outputs are the same files as 1.2.1: `<name>.laz`, `<name>.json`, `<name>.log.jsonl`,
-`<name>_convex_hull_wgs84.GeoJSON` (only when the CRS is usable) and `collection_summary.json`.
+### Options
 
-**How it stays identical**
-
-| R / C behaviour | Port |
+| option | meaning |
 |---|---|
-| `rlas::read.las` columns, R types and order | `lasio.column_layout` / `decode_points` (raw records decoded with numpy) |
-| LASlib writer: copied header fields, kept VLRs (GeoKeys, GeoDoubles, GeoAscii, WKT, Extra Bytes, Text Area), LASzip 3.4r3 VLR, inventory bbox/counts | `lasio.LasWriter`, `rheader.RHeader.laslib_records`; LAZ bytes are identical in the corpus |
-| quantisation `(I64)((x-offset)/scale ± 0.5)` stored in an I32 (wraps) | `lasio.quantize_coord` |
-| extended scan angle `(I16)(ScanAngle / 0.006f)` (truncation) | `single.encode_points` |
-| extra-bytes hot-fix (types 1/2 → 6, 7/8/scaled → 10), `NIRe` for PF > 7 | `single.run_single`, `rheader` |
-| `sum()` of integers (exact, double above int32), of doubles (sequential x87 long double) | `stats.ColumnStats` |
-| `median`/`uniqueN` only up to 1e7 points | `stats.EXACT_SUMMARY_LIMIT` |
-| `jsonlite` number formatting (`digits = 4`, `modp_dtoa2`, `%.*g`) | `rjson.fmt_double` (20 000 random values identical) |
-| `grDevices::chull` (Eddy's algorithm + angle re-ordering) | `rchull.r_chull`, exact hull streamed per chunk |
-| CRS: GeoKey 3072 or WKT VLR/EVLR only; `sf::st_crs` input/WKT2 strings | `geo.las_crs`; PROJ data of the 1.2.1 image (PROJ 9.4.0, EPSG v11.004) |
-| land check `length(st_within(...)) > 0` is always TRUE | reproduced (no-op) |
+| `--dataset-path`, `--dataset_path` | input file (single file) or folder (collection) |
+| `--output-dir`, `--output_dir` | existing output folder |
+| `--method` | `single_file` (default) or `collection` |
+| `--source-crs` | CRS of the input coordinates: an EPSG code (`25832`, `EPSG:25832`), a WKT string, or `local` |
+| `--source-crs-origin` | `detected` (default): found by a preflight check, only used when the file names no usable CRS; `uploader`: confirmed by the uploader, overrides the file CRS |
+| `--removeable_attributes A B …` | attributes to drop: core attributes are written as 0, extra-bytes attributes are left out |
+| `--min-density` | point density warning threshold in points/m² (default 10) |
+| `--approx-location "(lon, lat)"`, `--approx-lon/--approx-lat` | collection centroid supplied by the user (WGS 84) |
 
-**Resources.** Cores come from `GALAXY_SLOTS` (default: the cgroup/affinity CPU count, never
-`os.cpu_count()` of the node), memory from `GALAXY_MEMORY_MB`.  The file is streamed twice
-(statistics + hull, then transform + write) in chunks sized from the memory grant;
-LAZ is decoded and encoded with `lazrs` in parallel.  Memory does not grow with the file
-except for the columns kept for the exact median/distinct counts up to 1e7 points.
+### Resources
 
-**Known differences to 1.2.1** (details and evidence in `compare/REPORT.md`):
+- **Cores:** `GALAXY_SLOTS`; else the cgroup CPU quota; else at most 8 (never the whole node).
+- **Memory:** `GALAXY_MEMORY_MB`; else the cgroup limit; else 8 GB.
+- **How the file is processed:** it is streamed in chunks sized to the memory grant, about one eighth of it per chunk. LAZ is decoded and encoded on all granted cores (lazrs). Temporary files are not used.
+- **Measured:** speed and peak memory are in `compare/REPORT-1.3.0.md`.
 
-- Synthetic/Keypoint/Withheld/Overlap flags: rlas 1.9.5 fills the points before the
-  first change of a flag from a dangling `std::vector<bool>` reference (undefined
-  behaviour; two R runs on the same file disagree).  The port writes the true flags.
-- Above 5e8 points R samples 5e8 points (unseeded) for the hull; the port uses all points.
-- The EPSG:4978 transform test uses 100 points; R draws them at random (no effect on the result).
-- `las_check()` diagnostics in the log are reproduced only in part (no duplicate-point,
-  degenerated-ground, gpstime/return or normalisation checks).
+## What a single-file run does
 
-**Result** (`compare/REPORT.md`): 57 cases (synthetic PF 0–10, every extra-bytes type, CRS edge
-cases, SYSSIFOSS 39 M/62 M/350 M, collections up to 1.39 B points): metadata JSON and
-`collection_summary.json` byte-identical everywhere, LAZ content identical (bytes identical except
-for the rlas flag bug above and one LASzip-stream detail), no unexplained differences.
-Speed at `--cpus 10`: 62.5 M points 204 s → 15 s, 350 M points 1 178 s → 119 s (85 GB → 8 GB peak),
-1.06 B points: 1.2.1 out of memory at 120 GB, port 237 s (1.8 GB RSS with an 8 GB grant).
+The full list of branches and messages is in [`docs/decision-tree.md`](docs/decision-tree.md). In short:
 
-**Comparison.** `compare/compare.py` runs 1.2.1 (Docker) and the port on the same input
-under the same `--cpus/--memory` and compares the LAZ (header, VLRs, every point record),
-the metadata JSON / `collection_summary.json` key by key, the hull GeoJSON and the exit status.
-`compare/make_synthetic.py` and `compare/make_tiles.py` build the synthetic corpus.
+1. **Reject unusable input.** Exit 1, one sentence, nothing written, for:
+   - not LAS;
+   - a LAS version outside 1.0–1.4;
+   - 0 points;
+   - a truncated or corrupt file;
+   - a scale factor that is NaN, 0 or negative, or an offset that is not finite.
 
-## Installation
+   Odd but valid scale factors (0.002, 0.0003, DJI 1e-8) are read.
+2. **Find the CRS.** The first source that gives one wins:
+   1. the WKT record (VLR or EVLR, whether the WKT bit is set or not);
+   2. the GeoKeys EPSG code (also when the WKT record is empty);
+   3. user-defined GeoKeys rebuilt from their projection parameters and identified to EPSG;
+   4. the GeoTIFF citation text.
 
-### 1. Using Docker (recommended)
+   Repairs are recorded:
+   - TOWGS84/BoundCRS → its source CRS;
+   - a GEOGCS with angle unit "Meter" → the WKT's own AUTHORITY code;
+   - a compound CRS → its horizontal part is used for checks and transformations.
 
-Build the image:
+   EPSG codes are identified with `min_confidence = 25`.
+3. **Check that the CRS fits the data.** The header-bounds centre and corners must lie in the CRS area of use (+2°) and on land (Natural Earth 10 m land or minor islands). Degrees and Earth-centred coordinates must have plausible ranges. A CRS that fails is not used, and the reasons are recorded.
+4. **Apply `--source-crs`.**
+   - A valid file CRS wins over a detected source CRS.
+   - An uploader-confirmed source CRS overrides the file CRS; the override is recorded.
+   - A detected source CRS only fills a gap.
+   - A source CRS that fails the check in step 3 stops the run.
+5. **No usable CRS:** the coordinates are kept and an explicit `LOCAL_CS` in metres is written; no hull GeoJSON. Earth-centred coordinates with nothing naming their CRS stop the run and ask for `--source-crs`.
+6. **Convert to UTM:**
+   - geographic degrees, Earth-centred coordinates and projected CRSs in feet go to the UTM zone of the data centre;
+   - target: WGS 84 → 326xx/327xx, ETRS89 → 258xx, other datums → their EPSG "… / UTM zone" CRS when it exists;
+   - 1 mm scale; source, target and method are recorded.
+7. **Write LAS 1.4.**
+   - Point formats: 0/1/4/6/9 → 6, 2/3/5/7 → 7, 8/10 → 8 (NIR kept); waveform packets are dropped.
+   - One WKT record with the WKT bit set; GeoKeys and other VLRs are dropped and listed (Text Area kept).
+   - Values are copied exactly: scan angles, flags, classification, extra bytes of every type. Deprecated array extra bytes are split into scalar fields; undocumented bytes are dropped and listed.
+   - The source scale/offset is kept when it fits int32. Return numbers outside 1..n are clamped and counted. The GPS time bit is set from the values.
+8. **Read the file back** and compare the point count, CRS record, header bounds and coordinates with the input. A mismatch deletes the LAZ and fails the run.
+9. **Write the metadata JSON** and the hull GeoJSON.
+
+## Outputs
+
+**`NAME.laz`**: LAS 1.4, PF 6/7/8, LASzip compressed.
+
+**`NAME.json`**:
+- `before_standardization` / `after_standardization` (the 1.2.1 keys): `bbox`, `point_count`, `crs` (JSON text with `input` and `wkt`), `dimensions` (per attribute), `standardized`. The "after" statistics describe the written file.
+- `tool_version`: `"1.3.0"`.
+- `crs`: `source` (`file_wkt` | `file_geokeys` | `file_citation` | `source_crs_detected` | `source_crs_uploader` | `local`), `kind`, `epsg`, `name`, `wkt`, `repairs`.
+- `repairs`: every repair, conversion, dropped record and clamp, as sentences.
+- `conversion`: `source_crs`, `target_crs`, `target_epsg`, `kind`, `method` (`{}` when there was no conversion).
+- `resources` (`cores`, `memory_mb`) and `steps`: per step `wall_s`, `busy_cores`, `peak_rss_mb`.
+
+**`NAME.log.jsonl`**: logger JSON lines (1.2.1 layout).
+
+**`NAME_convex_hull_wgs84.GeoJSON`**: the convex hull in WGS 84, only with a usable CRS.
+
+**`collection_summary.json`** (collection mode):
+- the 1.2.1 keys;
+- `collection.gate` (`passed`, `errors`, `warnings`, `tiles_far_from_others`);
+- exact collection statistics in `global_attribute_stats`;
+- `tool_version` and `resources`.
+
+### Statistics
+
+The statistics are computed per attribute in `dimensions`, per file in collection mode, and per collection:
+
+| key | definition |
+|---|---|
+| `count`, `nulls`, `n` | values, missing values (extra-bytes no_data), non-missing values |
+| `minimum`, `maximum` | exact |
+| `average`, `stddev` | from the sum and the sum of squares (as in 1.2.1) |
+| `sumofvals`, `sumofsqvals` | sum and sum of squares (integer sums beyond int32 become doubles) |
+| `median` | exact, as R `median()` (mean of the two middle values for an even count) |
+| `q05`, `q95` | exact, as R `quantile(type = 7)` |
+| `distinct` | exact number of distinct values |
+| `statistics_method` | how the values were computed |
+
+Medians, quantiles and distinct counts come from a counting table of the stored values. The table is merged over all chunks and, for collections, over all files, so they are exact at any point count.
+
+Limit: above 5·10⁷ distinct values per attribute (in practice `gpstime` of very large clouds), `median`, `q05`, `q95` and `distinct` are `null` and `statistics_method` says so.
+
+Logical flags carry `count`, `nulls` and `distinct` only.
+
+### Collection gate
+
+The gate is meant to run on the standardized outputs. It compares the tile CRSs with PROJ equality.
+
+- **Fails** (exit 1, naming the files, summary still written) when the CRSs differ or local and georeferenced tiles are mixed.
+- **Warns** when a tile is more than 100 m from every other tile.
+
+One- and two-point tiles are handled.
+
+## Development
 
 ```bash
-docker build -t 3dtrees-lidar .
+python -m pytest tests                   # tests with small synthetic files
+python compare/make_synthetic.py OUT     # 1.2.1 comparison corpus
+python compare/make_synthetic_130.py OUT # 1.3.0 cases (CRS patterns, rejects, conversions)
+python compare/compare_versions.py run  --corpus LIST --tool-dir REPO --out DIR
+python compare/compare_versions.py diff --base DIR_121 --new DIR_130   # every changed output with its reason
+python compare/compare.py run --case C --input F                       # R 1.2.1 vs Python, in Docker
+```
+
+Reports:
+- `compare/REPORT.md`: the faithful port vs 1.2.1.
+- `compare/REPORT-1.3.0.md`: 1.3.0 vs 1.2.1.
+- `compare/changes/fixNN-*.md`: changes per fix.
+- `compare/linear-examples.md`: 1.2.1 bugs with reproductions.
+- `CHANGELOG.md`

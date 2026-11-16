@@ -1,23 +1,15 @@
-FROM --platform=linux/amd64 rocker/geospatial:4.5
-SHELL ["/bin/bash", "-c"]
-ARG RLAS_COMMIT=82cbba42f158d1dfc91efda3207923260a052564
-RUN apt-get update && apt-get upgrade -y && \
-    apt-get install -y --no-install-recommends curl patch && \
-    rm -rf /var/lib/apt/lists/*
-RUN R -e "install.packages(c('lidR', 'data.table', 'sf', 'jsonlite', 'argparse', 'Rcpp'))"
-COPY patches/rlas-read-all-extrabytes.patch /tmp/rlas-read-all-extrabytes.patch
-RUN curl -L -sS "https://github.com/r-lidar/rlas/archive/${RLAS_COMMIT}.tar.gz" -o /tmp/rlas.tar.gz && \
-    mkdir -p /tmp/rlas-src && \
-    tar -xzf /tmp/rlas.tar.gz -C /tmp/rlas-src --strip-components=1 && \
-    patch -d /tmp/rlas-src -p1 < /tmp/rlas-read-all-extrabytes.patch && \
-    R CMD INSTALL /tmp/rlas-src && \
-    rm -rf /tmp/rlas-src /tmp/rlas.tar.gz /tmp/rlas-read-all-extrabytes.patch
+# 3dtrees-pc-standard 1.3.0 (Python). The R implementation of 1.2.1 is kept in Dockerfile.r-1.2.1.
+# PROJ data (proj.db + grids) are taken from the 1.2.1 image so CRS definitions and
+# transformations stay the same as in 1.2.1 (PROJ 9.4.0, EPSG v11.004).
+FROM ghcr.io/3dtrees-earth/3dtrees-pc-standard:1.2.1 AS projsrc
 
-RUN mkdir -p /in && mkdir -p /out && mkdir -p /src/geodata
-COPY src /src
-COPY geodata /src/geodata
-
-RUN chmod -R 777 /in /out /src
-
-WORKDIR /src
-CMD ["Rscript", "run.R"]
+FROM python:3.12-slim
+LABEL org.opencontainers.image.title="3dtrees-pc-standard" org.opencontainers.image.version="1.3.0"
+RUN pip install --no-cache-dir numpy==2.1.3 lazrs==0.7.0 pyproj==3.7.0 shapely==2.0.6 pyshp==2.3.1
+COPY --from=projsrc /usr/share/proj /opt/pc_standard/proj
+COPY geodata /opt/pc_standard/geodata
+COPY pc_standard /opt/pc_standard/pc_standard
+ENV PYTHONPATH=/opt/pc_standard \
+    PC_STANDARD_PROJ_DATA=/opt/pc_standard/proj \
+    PC_STANDARD_GEODATA=/opt/pc_standard/geodata
+ENTRYPOINT ["python", "-m", "pc_standard"]

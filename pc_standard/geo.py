@@ -66,6 +66,15 @@ class Crs:
 NA_CRS = Crs(None, None, None)
 
 
+def local_crs() -> Crs:
+    """The explicit local (engineering) CRS written when no usable CRS exists."""
+    pyproj = _pyproj()
+    from .single import LOCAL_CS_WKT1
+
+    pj = pyproj.CRS.from_wkt(LOCAL_CS_WKT1)
+    return Crs("local", pj.to_wkt("WKT2_2019", pretty=True), None, pj)
+
+
 def _wkt_of(pj) -> str:
     return pj.to_wkt("WKT2_2019", pretty=True)
 

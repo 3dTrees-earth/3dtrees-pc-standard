@@ -28,6 +28,10 @@ R_TYPES = ["char", "unsigned_char", "integer", "integer", "integer", "integer", 
 VALID_SCALES = sorted({1 / 10 ** k for k in range(8)} | {0.5 / 10 ** k for k in range(8)} | {0.25 / 10 ** k for k in range(8)})
 
 
+LOCAL_CS_WKT1 = ('LOCAL_CS["Local coordinates (metres)",LOCAL_DATUM["Unknown local datum",32767],'
+                 'UNIT["metre",1,AUTHORITY["EPSG","9001"]],AXIS["Easting",EAST],AXIS["Northing",NORTH]]')
+
+
 class RError(RuntimeError):
     """An R ``stop()``: the tool exits with status 1 and no further outputs."""
 
@@ -266,15 +270,12 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
         for r in crs_info.repairs:
             log.warn(f"CRS repair: {r}")
     if not is_transformable:
-        log.error("CRS is not transformable to epsg:4978")
-        log.warn("Reoffset dataset to 0,0,0, fake-CRS will be set to EPSG:4978")
-        shift = (xr[0], yr[0], zr[0])
-        c4978 = geo.crs_from_epsg(4978)
-        if rh.wkt_bit:
-            rh.set_wkt(c4978.wkt)
-        else:
-            rh.set_epsg(4978)
-        crs_out = c4978
+        # 1.3.0 (3DT-663, 3DT-1293, 3DT-1262): keep the coordinates and say explicitly
+        # that they are local; no shift to 0,0,0 and no EPSG:4978 stand-in
+        log.warn("No usable CRS: the coordinates are kept unchanged and marked as local (LOCAL_CS, metres).")
+        local = geo.local_crs()
+        rh.set_wkt(LOCAL_CS_WKT1)
+        crs_out = local
 
     log.info("CRS compleate, write outputs.")
     has_rgb = all(c in out_names for c in ("R", "G", "B"))

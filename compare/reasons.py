@@ -37,3 +37,9 @@ REASONS += [
 REASONS += [
     (r"^s_srccrs_", r".", "fix 4 (3DT-2611): new --source-crs/--source-crs-origin options (1.2.1 rejects them)"),
 ]
+# fix 5: local CRS instead of the shift + EPSG:4978 (applies before the earlier rules)
+LOCAL = (r"^(m_mikro2_no_crs|m_mikro_invalid_crs|m_mikro_no_crs|s_ecef_nocrs|s_epsg4326_utm_coords|"
+         r"s_geokey_2048_only|s_local_nocrs|s_ocean_32631|s_p1939_25832_on_local)$")
+REASONS.insert(0, (LOCAL, r"\.(laz|json|jsonl|GeoJSON) ",
+                   "fix 5 (3DT-663/1293/1262): no usable CRS (none in the file, or it failed the plausibility test "
+                   "of fix 3) -> coordinates kept, LOCAL_CS written; no 0,0,0 shift and no EPSG:4978"))

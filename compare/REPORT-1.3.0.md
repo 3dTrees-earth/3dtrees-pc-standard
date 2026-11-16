@@ -10,7 +10,7 @@
   - SYSSIFOSS LAS 1.2 PF1 ULS files (ULS-on 2019-09-12, ULS-off 2019-12-04) now come out with EPSG:25832 and unchanged coordinates. 1.2.1 shifted them to 0,0,0 with a fake EPSG:4978.
   - The SYSSIFOSS TLS file with TOWGS84 comes out with EPSG:25832 (repair recorded).
   - The 1.06 B-point ALS file that 1.2.1 cannot load in 120 GB runs in 10 min, also with an 8 GB grant.
-- **Speed:** 5.7–7.4× faster than 1.2.1 at `--cpus 10`. It is slower than the faithful port because 1.3.0 reads the written file back for verification and keeps exact counting tables.
+- **Speed:** 5.3–7.4× faster than 1.2.1 at `--cpus 10`. It is slower than the faithful port because 1.3.0 reads the written file back for verification and keeps exact counting tables.
 - **Package B originals:** not tested yet; the read-only download was refused by the permission layer on geos (see "Not tested").
 
 ## Commits (`port-python-1.2.1..std-1.3.0`)
@@ -129,12 +129,12 @@ Columns: the fixes behind a change, and the cases with such a change. A change c
 
 | input | --memory | 1.2.1 (R) wall / peak RSS | faithful port wall / peak RSS | 1.3.0 wall / busy cores / peak RSS | 1.3.0 at 8 GB: wall / peak RSS | 1.3.0 vs 1.2.1 |
 |---|---|---|---|---|---|---|
-| 62.5 M points, PF6 (SYSSIFOSS ULS-off BR01) | 48g | 204 s / 15.0 GB | 15 s / 5.4 GB | 36 s / 6.5 / 12.9 GB | – | 5.7× faster |
-| 349.9 M points, PF6 TLS (SYSSIFOSS TLS-on BR01) | 110g | 1178 s / 84.7 GB | 119 s / 7.9 GB | 208 s / 6.6 / 15.0 GB | 229 s / 5.8 GB | 5.7× faster |
-| 1 060.9 M points, PF7 ALS (JAR_2025_p02) | 120g | out of memory after 1399 s | 237 s / 6.6 GB | 549 s / 6.7 / 13.9 GB | 593 s / 6.1 GB | 1.2.1 fails |
-| collection 406, 5 files, 1.39 B points | 110g | 1526 s / 57.9 GB | 280 s / 2.0 GB | 206 s / 6.9 / 11.3 GB | – | 7.4× faster |
+| 62.5 M points, PF6 (SYSSIFOSS ULS-off BR01) | 48g | 204 s / 15.0 GB | 15 s / 5.4 GB | 35 s / 7.0 / 6.7 GB | – | 5.9× faster |
+| 349.9 M points, PF6 TLS (SYSSIFOSS TLS-on BR01) | 110g | 1178 s / 84.7 GB | 119 s / 7.9 GB | 224 s / 6.4 / 7.7 GB | 246 s / 5.1 GB | 5.3× faster |
+| 1 060.9 M points, PF7 ALS (JAR_2025_p02) | 120g | out of memory after 1399 s | 237 s / 6.6 GB | 542 s / 7.0 / 7.1 GB | 648 s / 5.4 GB | 1.2.1 fails |
+| collection 406, 5 files, 1.39 B points | 110g | 1526 s / 57.9 GB | 280 s / 2.0 GB | 207 s / 6.9 / 8.1 GB | – | 7.4× faster |
 
-- **Where the time goes** (350 M points, 110 GB grant; `steps` in the metadata):
+- **Where the time goes** (350 M points, 110 GB grant, before 6141338; `steps` in the metadata):
 
   | step | time |
   |---|---|
@@ -142,7 +142,7 @@ Columns: the fixes behind a change, and the cases with such a change. A change c
   | write LAS 1.4 | 61 s |
   | read-back check with statistics of the written file | 72 s |
 
-- **Memory:** chunks take about one eighth of the grant. The counting tables for exact medians add to that, up to about 5·10⁷ distinct values per attribute. With an 8 GB grant, peak RSS stays at about 6 GB for 350 M and 1.06 B points.
+- **Memory** (numbers after commit 6141338): chunks take about one eighth of the grant, at most 4 M points. The read-back pass uses half-size chunks with one chunk of read-ahead per stream. The counting tables for exact medians add to that, up to about 5·10⁷ distinct values per attribute. Peak RSS is 6.7–8.1 GB with large grants, and 5.1–5.4 GB with an 8 GB grant for 350 M and 1.06 B points.
 - **Exact statistics limit:** on the 1.06 B-point file `gpstime` has more distinct values than that cap, so its median/q05/q95/distinct are `null` and `statistics_method` says so. X, Y, Z and all other attributes are exact.
 
 ## Additional fix found on the way

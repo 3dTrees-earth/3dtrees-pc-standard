@@ -458,7 +458,10 @@ def run_collection(f: str, output_folder: str, approx_lon, approx_lat, res: Reso
                               ("tiles_far_from_others", RVec("chr", far))])),
     ])
     doc = RList.named([("collection", collection),
-                       ("files", RList(files_json, [fi["f_name"] for fi in files_info]))])
+                       ("files", RList(files_json, [fi["f_name"] for fi in files_info])),
+                       ("tool_version", RVec("chr", ["1.3.0"])),
+                       ("resources", RList.named([("cores", RVec("int", [res.cores])),
+                                                  ("memory_mb", RVec("int", [res.memory_mb]))]))])
     with open(os.path.join(output_folder, "collection_summary.json"), "w", encoding="utf-8") as fh:
         fh.write(dumps_pretty(doc) + "\n")
     if gate_errors:

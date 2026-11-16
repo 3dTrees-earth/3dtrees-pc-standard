@@ -14,7 +14,9 @@ from .lasio import (BASE_RECORD_LENGTH, INT_NA, ExtraByte, LasWriter, column_lay
                     quantize_coord, read_header)
 from .resources import Resources
 from .rheader import RHeader
-from .rjson import RList, RVec, dumps_compact, dumps_pretty
+from .rjson import NULL, RList, RVec, dumps_compact, dumps_pretty
+
+TOOL_VERSION = "1.3.0"
 from .rlog import RLogger, r_num
 from .stats import StatsSet
 
@@ -60,7 +62,10 @@ def _check_scale(s: float) -> bool:
 def run_single(f: str, output_folder: str, min_density: int, removeable_attributes, log: RLogger,
                res: Resources, source_crs: str | None = None, source_crs_origin: str = "detected") -> None:
     from .validate import Rejected, check_input
+    from .resources import StepTimer
 
+    timer = StepTimer()
+    timer.start("check input")
     hdr0 = check_input(f)  # 1.3.0: reject unusable input before anything is written
     if source_crs:
         from . import crsread as _cr
@@ -85,7 +90,7 @@ def run_single(f: str, output_folder: str, min_density: int, removeable_attribut
     log.to_file(log_path)
     try:
         _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_tmp_path, min_density,
-                         removeable_attributes, log, res, source_crs, source_crs_origin)
+                         removeable_attributes, log, res, source_crs, source_crs_origin, timer)
     except Rejected:
         for p in (log_path, metadata_tmp_path, metadata_path, os.path.join(output_folder, fname + ".laz"),
                   os.path.join(output_folder, fname + "_convex_hull_wgs84.GeoJSON")):
@@ -95,7 +100,7 @@ def run_single(f: str, output_folder: str, min_density: int, removeable_attribut
 
 
 def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_tmp_path, min_density,
-                     removeable_attributes, log, res, source_crs=None, source_crs_origin="detected"):
+                     removeable_attributes, log, res, source_crs=None, source_crs_origin="detected", timer=None):
     from .validate import Rejected
     log.info(f"Attempting to read file directly: {f}")
     log.info(f"File size: {os.path.getsize(f)} bytes")
@@ -131,6 +136,14 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
         crs_in = geo.NA_CRS
     crs_121 = geo.las_crs(hdr)
 
+    from .resources import StepTimer
+    timer = timer or StepTimer()
+    repairs_all: list = []
+    if crs_info is not None:
+        repairs_all += list(crs_info.repairs)
+    repairs_all += [f"File CRS not usable: {p}" for p in crs_problems]
+    repairs_all += [n_ for n_ in crs_notes if n_ not in repairs_all]
+    timer.start("read, statistics and hull (pass A)")
     # ------------------------------------------------------------------ pass A
     stats_pre = StatsSet(layout, n_total)
     hull = geo.HullAccumulator()
@@ -293,6 +306,7 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
     has_rgb = all(c in out_names for c in ("R", "G", "B"))
     log.info(f"Point cloud contains RGB values: {'TRUE' if has_rgb else 'FALSE'}")
 
+    timer.start("write LAS 1.4 (pass B)")
     # ---------------------------------------------------------- output plan (1.3.0 writer)
     from . import writer14
     from .lasio import read_header as _read_header
@@ -375,6 +389,7 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
     if est.clamped_returns:
         log.warn(f"{est.clamped_returns} points had return numbers outside 1..n; they were clamped.")
 
+    timer.start("read-back check and statistics (pass C)")
     # ------------------------------------------------- pass C: read back, verify, statistics
     out_hdr = _read_header(out_path)
     try:
@@ -387,6 +402,7 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
         raise
     out_names = [nm for nm, _ in column_layout(out_hdr)]
     post_stats = stats_post.to_rlist()
+    timer.start("hull GeoJSON and metadata")
 
     if is_transformable and crs_out.input != "local":
         write_geojson(os.path.join(output_folder, fname + "_convex_hull_wgs84.GeoJSON"),
@@ -406,7 +422,40 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
     pre.names.append("standardized")
     post.items.append(RVec("lgl", [True]))
     post.names.append("standardized")
-    doc = RList.named([("before_standardization", pre), ("after_standardization", post)])
+    # 1.3.0 metadata blocks (fix 10)
+    repairs_all += [n_ for n_ in lay.notes if n_ not in repairs_all]
+    if est.clamped_returns:
+        repairs_all.append(f"{est.clamped_returns} points had return numbers outside 1..n; they were clamped.")
+    if not is_transformable and crs_out.input == "local":
+        repairs_all.append("No usable CRS: coordinates kept unchanged and marked as local (LOCAL_CS, metres).")
+    if conv is not None:
+        repairs_all.append(conv.method)
+    if crs_out.input == "local":
+        cblock = [("source", "local"), ("kind", "local"), ("epsg", None), ("name", "Local coordinates (metres)"),
+                  ("wkt", LOCAL_CS_WKT1)]
+    else:
+        pj = conv.target if conv is not None else crs_info.crs
+        kind = ("projected" if pj.is_projected else "geographic" if pj.is_geographic else
+                "geocentric" if pj.is_geocentric else "compound" if pj.is_compound else "other")
+        cblock = [("source", crs_info.source), ("kind", kind),
+                  ("epsg", conv.target_epsg if conv is not None else crs_info.epsg), ("name", pj.name),
+                  ("wkt", wkt_out)]
+    crs_block = RList.named([(k, RVec("int" if k == "epsg" else "chr", [v])) for k, v in cblock] +
+                            [("repairs", RVec("chr", list(crs_info.repairs) if crs_info is not None else []))])
+    conv_block = NULL if conv is None else RList.named([
+        ("source_crs", RVec("chr", [conv.source.name])), ("target_crs", RVec("chr", [conv.target.name])),
+        ("target_epsg", RVec("int", [conv.target_epsg])), ("kind", RVec("chr", [conv.kind])),
+        ("method", RVec("chr", [conv.method]))])
+    timer.stop()
+    steps = RList([RList.named([("step", RVec("chr", [st_["step"]])), ("wall_s", RVec("dbl", [st_["wall_s"]])),
+                                ("busy_cores", RVec("dbl", [st_["busy_cores"]])),
+                                ("peak_rss_mb", RVec("dbl", [st_["peak_rss_mb"]]))]) for st_ in timer.steps])
+    doc = RList.named([("before_standardization", pre), ("after_standardization", post),
+                       ("tool_version", RVec("chr", [TOOL_VERSION])), ("crs", crs_block),
+                       ("repairs", RVec("chr", repairs_all)), ("conversion", conv_block),
+                       ("resources", RList.named([("cores", RVec("int", [res.cores])),
+                                                  ("memory_mb", RVec("int", [res.memory_mb]))])),
+                       ("steps", steps)])
     with open(metadata_tmp_path, "w", encoding="utf-8") as fh:
         fh.write(dumps_pretty(doc) + "\n")
     os.replace(metadata_tmp_path, metadata_path)

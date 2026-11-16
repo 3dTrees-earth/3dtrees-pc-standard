@@ -78,3 +78,8 @@ REASONS += [
     (r"^c_", r"homogeneous_crs|concave_hull_crs|multipolygon_|centroid|tiles_any_overlap|tiles_all_disjoint",
      "fix 9: CRS homogeneity by PROJ equality of the 1.3.0 CRSs"),
 ]
+# fix 10: metadata blocks
+REASONS += [
+    (r".", r"^\S+\.json \(keys\)$|/(tool_version|crs|repairs|conversion|resources|steps)",
+     "fix 10: new top-level metadata keys tool_version, crs, repairs, conversion, resources, steps (old keys kept)"),
+]

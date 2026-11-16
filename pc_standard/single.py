@@ -102,10 +102,6 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
     log.info(f"Loading data from {f}...")
 
     hdr = read_header(f)
-    if hdr.point_format in (4, 5, 9, 10):
-        # rlas returns the full waveform as a list column (FWF); attribute_stats()
-        # calls data.table::uniqueN() on it, which stops.
-        raise RError("Error in data.table::uniqueN(vec, na.rm = TRUE) : x must be an atomic vector or a data.frame/data.table")
     layout = column_layout(hdr)
     names = [n for n, _ in layout]
     kinds = dict(layout)
@@ -297,77 +293,108 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
     has_rgb = all(c in out_names for c in ("R", "G", "B"))
     log.info(f"Point cloud contains RGB values: {'TRUE' if has_rgb else 'FALSE'}")
 
-    # -------------------------------------------------------------- validity
-    if hdr.creation_day > 366:
-        raise RError("Invalid header: File Creation Day of Year invalid")
-    if out_pf in (4, 5):
-        raise RError("Point format with full waveform are not supported yet")
-    ebs_written = [eb.name for eb in rh.extra_bytes()]
-    if not all(e in out_names for e in ebs_written):
-        raise RError("Invalid file: the header describes extra bytes attributes that are not in the data.")
+    # ---------------------------------------------------------- output plan (1.3.0 writer)
+    from . import writer14
+    from .lasio import read_header as _read_header
+
+    lay = writer14.plan_layout(hdr, set(rem))
+    zero = {a for a in rem if a in LASATTRIBUTES}
+    for a in sorted(zero):
+        lay.notes.append(f"Attribute \"{a}\" removed on request (--removeable_attributes); written as 0.")
+    if conv is not None:
+        scale, offset = conv.scale, conv.offset
+    else:
+        scale, offset = hdr.scale, hdr.offset
+        rng = ((xr[0], xr[1]), (yr[0], yr[1]), (zr[0], zr[1]))
+        safe = all(-2147483648 <= (lo - o) / sc_ and (hi - o) / sc_ <= 2147483647
+                   for (lo, hi), o, sc_ in zip(rng, offset, scale))
+        if not safe:
+            scale = (0.001, 0.001, 0.001)
+            offset = (math.floor(xr[0]), math.floor(yr[0]), math.floor(zr[0]))
+            lay.notes.append(f"The source scale/offset cannot store the coordinates in 32-bit integers; written "
+                             f"with scale 0.001 and offsets {offset}.")
+    keep_ints = conv is None and tuple(scale) == tuple(hdr.scale) and tuple(offset) == tuple(hdr.offset)
+    if crs_out is crs_in and crs_info is not None:
+        out_pj = crs_info.crs
+    else:
+        out_pj = crs_out.pj
+    try:
+        wkt_out = out_pj.to_wkt("WKT1_GDAL")
+    except Exception:  # noqa: BLE001
+        wkt_out = out_pj.to_wkt("WKT2_2019")
+    if not wkt_out:
+        wkt_out = out_pj.to_wkt("WKT2_2019")
+    if crs_out.input == "local":
+        wkt_out = LOCAL_CS_WKT1
+    from .lasio import VLR
+    out_vlrs = []
+    if lay.eb:
+        out_vlrs.append(VLR("LASF_Spec", 4, "Extra bytes", writer14.eb_vlr_bytes(lay)))
+    out_vlrs.append(VLR("LASF_Projection", 2112, "OGC WKT coordinate system", wkt_out.encode("utf-8") + b"\0"))
+    for v in hdr.vlrs + hdr.evlrs:
+        if (v.user_id, v.record_id) in (("LASF_Spec", 4), ("laszip encoded", 22204)):
+            continue
+        if v.user_id == "LASF_Spec" and v.record_id == 3 and v.data:
+            out_vlrs.append(VLR("LASF_Spec", 3, v.description[:31], v.data))
+            continue
+        lay.notes.append(f"Dropped the {'EVLR' if v.extended else 'VLR'} {v.user_id}/{v.record_id} "
+                         f"(\"{v.description}\").")
+    for note in lay.notes:
+        log.warn(note)
 
     # ------------------------------------------------------------------ pass B
     output_file = fname + ".laz"
     out_path = os.path.join(output_folder, output_file)
-    vlrs, evlrs, eb_layout, eb_size = rh.laslib_records(set(out_names))
-    writer = LasWriter(out_path, version_major=hdr.version_major, version_minor=hdr.version_minor,
-                       header_size=hdr.header_size, file_source_id=hdr.file_source_id,
-                       global_encoding=rh.global_encoding & 0x3F, guid=hdr.guid,
-                       creation_day=hdr.creation_day, creation_year=hdr.creation_year, point_format=out_pf,
-                       scale=(conv.scale if conv else hdr.scale), offset=(conv.offset if conv else hdr.offset),
-                       vlrs=vlrs, evlrs=evlrs, eb_size=eb_size)
-    import types
-    whdr = types.SimpleNamespace(scale=(conv.scale if conv else hdr.scale),
-                                 offset=(conv.offset if conv else hdr.offset), version_minor=hdr.version_minor)
-    post_layout = [(nm, kinds[nm] if nm != "NIRe" else "int") for nm in out_names]
-    stats_xyz = StatsSet([("X", "dbl"), ("Y", "dbl"), ("Z", "dbl")], n) if (shift is not None or conv) else None
-    post_range = None
+    writer = LasWriter(out_path, version_major=1, version_minor=4, header_size=375,
+                       file_source_id=hdr.file_source_id, global_encoding=0x10, guid=hdr.guid,
+                       creation_day=hdr.creation_day, creation_year=hdr.creation_year, point_format=lay.pf_out,
+                       scale=scale, offset=offset, vlrs=out_vlrs, evlrs=[],
+                       eb_size=lay.record_length - BASE_RECORD_LENGTH[lay.pf_out],
+                       generating_software=writer14.TOOL)
+    est = writer14.EncodeStats()
     try:
         for raw, cols in iter_decoded(hdr, res.chunk_points(hdr.record_length)):
-            if move_nir:
-                cols["NIRe"] = cols.pop("NIR")
-            for a in rem:
-                cols.pop(a, None)
-            if conv is not None:
-                cx, cy, cz = convert_parallel(pool, conv, cols["X"], cols["Y"], cols["Z"], res.cores)
-                # the values as stored at the 1 mm scale (statistics describe the written file)
-                for k_, v_, sc_, of_ in (("X", cx, conv.scale[0], conv.offset[0]), ("Y", cy, conv.scale[1], conv.offset[1]),
-                                         ("Z", cz, conv.scale[2], conv.offset[2])):
-                    cols[k_] = sc_ * quantize_coord(v_, of_, sc_).astype(np.float64) + of_
-            if shift is not None or conv is not None:
-                if shift is not None:
-                    cols["X"] = cols["X"] - shift[0]
-                    cols["Y"] = cols["Y"] - shift[1]
-                    cols["Z"] = cols["Z"] - shift[2]
-                stats_xyz.add_chunk(cols)
-                pr = (float(cols["X"].min()), float(cols["Y"].min()), float(cols["X"].max()), float(cols["Y"].max()))
-                post_range = pr if post_range is None else (min(post_range[0], pr[0]), min(post_range[1], pr[1]),
-                                                             max(post_range[2], pr[2]), max(post_range[3], pr[3]))
-            rec, Xi, Yi, Zi, rn = encode_parallel(pool, cols, out_pf, whdr, eb_layout, eb_size, res.cores)
+            m = raw.shape[0]
+            buf = np.ascontiguousarray(raw).reshape(-1)
+            if keep_ints:
+                Xi = np.ndarray((m,), "<i4", buf, 0, (raw.shape[1],)).copy()
+                Yi = np.ndarray((m,), "<i4", buf, 4, (raw.shape[1],)).copy()
+                Zi = np.ndarray((m,), "<i4", buf, 8, (raw.shape[1],)).copy()
+            else:
+                X, Y, Z = cols["X"], cols["Y"], cols["Z"]
+                if conv is not None:
+                    X, Y, Z = convert_parallel(pool, conv, X, Y, Z, res.cores)
+                Xi = quantize_coord(X, offset[0], scale[0])
+                Yi = quantize_coord(Y, offset[1], scale[1])
+                Zi = quantize_coord(Z, offset[2], scale[2])
+            rec, rn = writer14.encode_records(hdr, raw, lay, Xi, Yi, Zi, est, zero)
             writer.write_records(rec, Xi, Yi, Zi, rn)
+        writer.global_encoding = 0x10 | (1 if est.gps_outside_week else 0)
     finally:
         writer.close()
+    if est.clamped_returns:
+        log.warn(f"{est.clamped_returns} points had return numbers outside 1..n; they were clamped.")
 
-    if is_transformable:
+    # ------------------------------------------------- pass C: read back, verify, statistics
+    out_hdr = _read_header(out_path)
+    try:
+        stats_post, bbox_post = _verify_and_stats(hdr, out_hdr, conv, keep_ints, scale, offset, wkt_out, res,
+                                                  pool, n)
+    except RError:
+        for p_ in (out_path,):
+            if os.path.exists(p_):
+                os.remove(p_)
+        raise
+    out_names = [nm for nm, _ in column_layout(out_hdr)]
+    post_stats = stats_post.to_rlist()
+
+    if is_transformable and crs_out.input != "local":
         write_geojson(os.path.join(output_folder, fname + "_convex_hull_wgs84.GeoJSON"),
                       fname + "_convex_hull_wgs84", convex_hull_wgs84)
         log.info("CRS is valid and transformable and the convex hull was written to convex_hull_wgs84.GeoJSON")
     log.info(f"File {fname} is valid and has been written to {output_file}.")
     log.info("Writing Lasinfo for pointcloud before and after standardization.")
-
-    # ------------------------------------------------------------- metadata
     pre = las_info(stats_pre, names, (xr[0], yr[0], xr[1], yr[1]), n, crs_in)
-    if stats_xyz is not None:
-        for c in stats_xyz.cols:
-            stats_pre.by_name[c.name + "__post"] = c
-        post_names = [nm + "__post" if nm in ("X", "Y", "Z") else nm for nm in out_names]
-        bbox_post = post_range
-    else:
-        post_names = out_names
-        bbox_post = (xr[0], yr[0], xr[1], yr[1])
-    if move_nir:
-        stats_pre.by_name["NIRe"] = stats_pre.by_name["NIR"]
-    post_stats = RList([_renamed(stats_pre.by_name[nm], nm.replace("__post", "")) for nm in post_names])
     post = RList.named([
         ("bbox", RList.named([("xmin", RVec("dbl", [bbox_post[0]])), ("ymin", RVec("dbl", [bbox_post[1]])),
                               ("xmax", RVec("dbl", [bbox_post[2]])), ("ymax", RVec("dbl", [bbox_post[3]]))])),
@@ -400,6 +427,55 @@ def list_free_iter(it):
             from .validate import Rejected
             raise Rejected(f"The point data cannot be decoded; the file is truncated or corrupt ({e}).") from e
     return gen()
+
+
+def _verify_and_stats(hdr, out_hdr, conv, keep_ints, scale, offset, wkt_out, res, pool, n):
+    """Read the written file back: compare count, CRS, bounds and coordinates with the input;
+    compute the statistics of the written file."""
+    from . import crsread
+
+    problems = []
+    if out_hdr.point_count != n:
+        problems.append(f"point count {out_hdr.point_count} instead of {n}")
+    got = geo.header_wkt(out_hdr)
+    if got.strip() != wkt_out.strip():
+        problems.append("the CRS record differs from the CRS that was meant to be written")
+    stats_post = StatsSet(column_layout(out_hdr), out_hdr.point_count)
+    mins = [math.inf] * 3
+    maxs = [-math.inf] * 3
+    worst = 0.0
+    cp = res.chunk_points(max(hdr.record_length, out_hdr.record_length))
+    it_in = iter_decoded(hdr, cp)
+    count = 0
+    for raw_o, cols_o in iter_decoded(out_hdr, cp):
+        raw_i, cols_i = next(it_in)
+        count += raw_o.shape[0]
+        stats_post.add_chunk(cols_o, pool)
+        for k, ax in enumerate("XYZ"):
+            mins[k] = min(mins[k], float(cols_o[ax].min()))
+            maxs[k] = max(maxs[k], float(cols_o[ax].max()))
+        if keep_ints:
+            for ax in "XYZ":
+                if not np.array_equal(cols_o[ax], cols_i[ax]):
+                    problems.append(f"{ax} coordinates changed")
+                    break
+        else:
+            X, Y, Z = cols_i["X"], cols_i["Y"], cols_i["Z"]
+            if conv is not None:
+                X, Y, Z = convert_parallel(pool, conv, X, Y, Z, res.cores)
+            for k, (ax, ref) in enumerate((("X", X), ("Y", Y), ("Z", Z))):
+                d = float(np.max(np.abs(cols_o[ax] - ref))) if ref.size else 0.0
+                worst = max(worst, d / scale[k])
+    if count != n:
+        problems.append(f"{count} points read back instead of {n}")
+    if worst > 0.5 + 1e-6:
+        problems.append(f"coordinates differ by {worst:.3f} scale units from the expected values")
+    for k, (lo, hi) in enumerate(zip(out_hdr.mins, out_hdr.maxs)):
+        if count and (lo != mins[k] or hi != maxs[k]):
+            problems.append(f"header bounds of {'XYZ'[k]} do not match the points")
+    if problems:
+        raise RError("Read-back check of the written file failed: " + "; ".join(problems) + ".")
+    return stats_post, (mins[0], mins[1], maxs[0], maxs[1])
 
 
 def _renamed(cs, name):

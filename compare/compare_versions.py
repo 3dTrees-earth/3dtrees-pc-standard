@@ -103,11 +103,13 @@ def load_reasons(path):
 
 
 def classify(reasons, case, item):
+    """All matching reasons (a change can have several causes), or None."""
     text = f"{item['file']} {item['key']}"
+    hits = []
     for rc, rk, why in reasons:
-        if re.search(rc, case) and re.search(rk, text):
-            return why
-    return None
+        if re.search(rc, case) and re.search(rk, text) and why not in hits:
+            hits.append(why)
+    return " + ".join(h.split(":")[0] for h in hits) if hits else None
 
 
 def cmd_diff(a):
@@ -129,6 +131,10 @@ def cmd_diff(a):
             pv = str(it["py"]).replace("|", "\\|").replace("\n", " ")[:120]
             lines.append(f"| {case} | {it['file']} | {it['key'][:80]} | {rv} | {pv} | {why} |")
     print(f"{total} changed outputs in {len(cases)} cases, {unexplained} unexplained.\n")
+    print("Reasons:\n")
+    for _, _, why in reasons:
+        print(f"- {why}")
+    print()
     print("| reason | cases |\n|---|---|")
     for why, cs in sorted(summary.items()):
         print(f"| {why} | {len(cs)}: {', '.join(sorted(cs))[:400]} |")

@@ -324,6 +324,7 @@ def decode_points(hdr: LasHeader, raw: np.ndarray) -> dict[str, np.ndarray]:
     if nir_off is not None:
         out["NIR"] = f(nir_off, "<u2").astype(np.int32)
     if wave_off is not None:
+        np.seterr(invalid="ignore")
         out["WDPIndex"] = f(wave_off, "u1").astype(np.int32)
         out["WDPOffset"] = f(wave_off + 1, "<u8").astype(np.float64)
         out["WDPSize"] = f(wave_off + 9, "<u4").astype(np.int32)
@@ -535,7 +536,7 @@ class LasWriter:
     def __init__(self, path: str, *, version_major: int, version_minor: int, header_size: int,
                  file_source_id: int, global_encoding: int, guid: bytes, creation_day: int,
                  creation_year: int, point_format: int, scale, offset, vlrs: list[VLR], evlrs: list[VLR],
-                 eb_size: int, compress: bool = True):
+                 eb_size: int, compress: bool = True, generating_software: str = "rlas R package"):
         import lazrs
 
         self.path = path
@@ -554,6 +555,8 @@ class LasWriter:
         self.evlrs = list(evlrs)
         self.record_length = BASE_RECORD_LENGTH[point_format] + eb_size
         self.compress = compress
+        self.generating_software = generating_software
+        self.global_encoding = global_encoding
         self.npoints = 0
         self.by_return = np.zeros(16, dtype=np.int64)
         self.minXYZ = None
@@ -611,12 +614,12 @@ class LasWriter:
     def _header_bytes(self, start_evlr: int) -> bytes:
         h = bytearray(self.header_size)
         h[0:4] = b"LASF"
-        struct.pack_into("<HH", h, 4, self.fsid, self.genc)
+        struct.pack_into("<HH", h, 4, self.fsid, self.global_encoding)
         h[8:24] = self.guid
         h[24] = self.vmaj
         h[25] = self.vmin
         h[26:58] = b"\0" * 32  # LASlib clean_las_header; rlas never sets the system identifier
-        sw = b"rlas R package"
+        sw = self.generating_software.encode("latin-1")[:32]
         h[58:58 + len(sw)] = sw
         struct.pack_into("<HHH", h, 90, self.cday, self.cyear, self.header_size)
         struct.pack_into("<II", h, 96, self.offset_to_point_data, len(self.vlrs))

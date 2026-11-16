@@ -51,3 +51,16 @@ REASONS += [
      "fix 6 (3DT-2288/1563): converted to UTM (ECEF/WGS 84 -> 32632, ETRS89 -> 25832, US feet -> NAD83 UTM 18N "
      "26918), 1 mm scale; JSON statistics of X/Y/Z describe the converted coordinates"),
 ]
+# fix 7: LAS 1.4 writer
+REASONS += [
+    (r".", r"\.laz (header\.|vlr|evlr|point records|points$|\(compare)", "fix 7 (3DT-2840/1972): written as LAS 1.4 (PF 6/7/8), "
+     "one WKT record with the WKT bit, GeoKeys/other VLRs dropped, exact scan angles/flags/uint32 extra bytes, "
+     "legacy scan angle ranks in 0.006 degree units, GPS bit by content"),
+    (r".", r"after_standardization/(dimensions|bbox)|\(keys\)|\(length\)",
+     "fix 7: after_standardization statistics now describe the written LAS 1.4 file (PF 6/7/8 columns: "
+     "ScanAngle instead of ScanAngleRank, Overlap_flag, ScannerChannel, gpstime; no NIRe)"),
+    (r".", r"log messages", "fix 7: writer notes logged (format change, dropped VLRs, clamped returns)"),
+    (r"^s_(pf4_utm|pf5_utm|pf9_utm|pf10_utm|eb_remove_eb)$", r".",
+     "fix 7: waveform formats are written (packets dropped, recorded); removing an extra-bytes attribute works "
+     "(1.2.1 stopped)"),
+]

@@ -252,23 +252,17 @@ class HullAccumulator:
 
 
 def polygon_area(ring: np.ndarray) -> float:
-    """sf::st_area of a CRS-less polygon: GEOS Area::ofRingSigned on the closed ring."""
-    pts = [(float(a), float(b)) for a, b in ring] + [(float(ring[0, 0]), float(ring[0, 1]))]
-    n = len(pts)
-    if n < 3:
+    """sf::st_area of a CRS-less POLYGON: sf's CPL_area -> GDAL OGRSimpleCurve::get_LinearArea
+    (GDAL 3.8.4) on the closed ring."""
+    P = [(float(a), float(b)) for a, b in ring] + [(float(ring[0, 0]), float(ring[0, 1]))]
+    n = len(P)
+    if n < 2:
         return 0.0
-    p1x, p1y = pts[0]
-    p2x, p2y = pts[1]
-    x0 = p1x
-    p2x -= x0
-    s = 0.0
+    s = P[0][0] * (P[1][1] - P[n - 1][1])
     for i in range(1, n - 1):
-        p0y = p1y
-        p1x, p1y = p2x, p2y
-        p2x, p2y = pts[i + 1]
-        p2x -= x0
-        s += p1x * (p0y - p2y)
-    return abs(s / 2.0)
+        s += P[i][0] * (P[i + 1][1] - P[i - 1][1])
+    s += P[n - 1][0] * (P[0][1] - P[n - 2][1])
+    return 0.5 * abs(s)
 
 
 # ---------------------------------------------------------------------------

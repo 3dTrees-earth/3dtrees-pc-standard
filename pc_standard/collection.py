@@ -453,9 +453,9 @@ def run_collection(f: str, output_folder: str, approx_lon, approx_lat, res: Reso
         ("non_overlapping_attributes", RVec("chr", non_overlapping)),
         ("removeable_attributes", RVec("chr", removeable) if removeable else NULL),
         ("gate", RList.named([("passed", RVec("lgl", [not gate_errors])),
-                              ("errors", RVec("chr", gate_errors)),
-                              ("warnings", RVec("chr", gate_warnings)),
-                              ("tiles_far_from_others", RVec("chr", far))])),
+                              ("errors", RVec("chr", gate_errors, asis=True)),
+                              ("warnings", RVec("chr", gate_warnings, asis=True)),
+                              ("tiles_far_from_others", RVec("chr", far, asis=True))])),
     ])
     doc = RList.named([("collection", collection),
                        ("files", RList(files_json, [fi["f_name"] for fi in files_info])),

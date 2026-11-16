@@ -30,12 +30,13 @@ NULL = _Null()
 class RVec:
     """An atomic R vector. ``None`` elements are NA."""
 
-    __slots__ = ("kind", "values")
+    __slots__ = ("kind", "values", "asis")
 
-    def __init__(self, kind: str, values: Iterable[Any]):
+    def __init__(self, kind: str, values: Iterable[Any], asis: bool = False):
         assert kind in ("int", "dbl", "lgl", "chr")
         self.kind = kind
         self.values = list(values)
+        self.asis = asis  # like I(x) in R: always an array, even with one element
 
     def __len__(self) -> int:
         return len(self.values)
@@ -223,7 +224,7 @@ def _to_node(x: Any, auto_unbox: bool, digits: int):
         return ("obj", [])
     if isinstance(x, RVec):
         vals = [_scalar(x.kind, v, digits) for v in x.values]
-        if auto_unbox and len(vals) == 1:
+        if auto_unbox and len(vals) == 1 and not x.asis:
             return ("raw", vals[0])
         return ("parr", vals)
     if isinstance(x, RDataFrame):

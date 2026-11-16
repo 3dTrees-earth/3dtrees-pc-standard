@@ -38,3 +38,10 @@ def test_blocks_for_conversion_and_uploader(tmp_path):
     d = meta(tmp_path, p, "--source-crs", "4326", "--source-crs-origin", "uploader")
     assert d["crs"]["source"] == "source_crs_uploader" and d["crs"]["epsg"] == 32632
     assert d["conversion"]["target_epsg"] == 32632 and d["conversion"]["kind"] == "geographic"
+
+
+def test_single_repair_is_still_a_list(tmp_path):
+    import pyproj
+    w = pyproj.CRS.from_epsg(25832).to_wkt("WKT1_GDAL")
+    d = meta(tmp_path, make_las(tmp_path / "a.las", wkt=w, wkt_bit=False))
+    assert isinstance(d["crs"]["repairs"], list) and isinstance(d["repairs"], list)

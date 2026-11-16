@@ -450,7 +450,7 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
                   ("epsg", conv.target_epsg if conv is not None else crs_info.epsg), ("name", pj.name),
                   ("wkt", wkt_out)]
     crs_block = RList.named([(k, RVec("int" if k == "epsg" else "chr", [v])) for k, v in cblock] +
-                            [("repairs", RVec("chr", list(crs_info.repairs) if crs_info is not None else []))])
+                            [("repairs", RVec("chr", list(crs_info.repairs) if crs_info is not None else [], asis=True))])
     conv_block = NULL if conv is None else RList.named([
         ("source_crs", RVec("chr", [conv.source.name])), ("target_crs", RVec("chr", [conv.target.name])),
         ("target_epsg", RVec("int", [conv.target_epsg])), ("kind", RVec("chr", [conv.kind])),
@@ -461,7 +461,7 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
                                 ("peak_rss_mb", RVec("dbl", [st_["peak_rss_mb"]]))]) for st_ in timer.steps])
     doc = RList.named([("before_standardization", pre), ("after_standardization", post),
                        ("tool_version", RVec("chr", [TOOL_VERSION])), ("crs", crs_block),
-                       ("repairs", RVec("chr", repairs_all)), ("conversion", conv_block),
+                       ("repairs", RVec("chr", repairs_all, asis=True)), ("conversion", conv_block),
                        ("resources", RList.named([("cores", RVec("int", [res.cores])),
                                                   ("memory_mb", RVec("int", [res.memory_mb]))])),
                        ("steps", steps)])

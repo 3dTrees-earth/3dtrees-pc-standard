@@ -22,6 +22,15 @@ def wkt_vlr(las, wkt: str, bit: bool):
     las.header.vlrs.append(laspy.VLR("LASF_Projection", 2112, "OGC WKT", wkt.encode() + b"\0"))
 
 
+def clear_wkt_bit(path):
+    """laspy sets the WKT bit whenever a WKT record is present; clear it after writing."""
+    with open(path, "r+b") as f:
+        f.seek(6)
+        ge = struct.unpack("<H", f.read(2))[0] & ~0x10
+        f.seek(6)
+        f.write(struct.pack("<H", ge))
+
+
 def main(out: str) -> None:
     os.makedirs(out, exist_ok=True)
     p = lambda n: os.path.join(out, n)  # noqa: E731
@@ -33,12 +42,14 @@ def main(out: str) -> None:
     las = make(7, "1.4", n=N)
     wkt_vlr(las, w, bit=False)
     las.write(p("wsl_pf7_bit_unset_compd.laz"))
+    clear_wkt_bit(p("wsl_pf7_bit_unset_compd.laz"))
 
     # 1368: LAS 1.2 PF1, WKT VLR (SIRGAS 2000 / UTM 23S) + GeoKeys 3072 = 32767
     las = make(1, "1.2", n=N, x0=330000.0, y0=7390000.0, z0=750.0)
     set_crs_geokeys(las, geokeys((1024, 0, 1, 1), (3072, 0, 1, 32767)))
     wkt_vlr(las, wkt_of(31983), bit=False)
     las.write(p("p1368_las12_wkt_geokeys32767.las"))
+    clear_wkt_bit(p("p1368_las12_wkt_geokeys32767.las"))
 
     # RIEGL: user-defined GeoKeys with UTM 17N parameters in GeoDoubles + citation
     las = make(3, "1.2", n=N, x0=508843.0, y0=2782974.0, z0=-20.0, scale=(0.00025, 0.00025, 0.00025),

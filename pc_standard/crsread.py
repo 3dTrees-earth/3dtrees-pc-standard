@@ -1,0 +1,332 @@
+"""1.3.0 CRS reader (3DT-2668, 3DT-1946, 3DT-1297, 3DT-2612).
+
+Order of the sources, first usable one wins:
+
+1. ``file_wkt``      the WKT record (VLR or EVLR, whatever the global-encoding WKT bit says)
+2. ``file_geokeys``  GeoKeys with an EPSG code (ProjectedCSType 3072, else GeographicType 2048
+                     for geographic models), also when an empty WKT record is present
+3. ``file_geokeys``  user-defined GeoKeys (3072 = 32767) rebuilt from the written-out projection
+                     parameters and identified to an EPSG code
+4. ``file_citation`` GeoTIFF citation text (GTCitation 1026, PCSCitation 3073, GeogCitation 2049)
+                     matched against EPSG CRS names
+
+Repairs, each recorded as one sentence:
+* BoundCRS (TOWGS84) -> its source CRS
+* GEOGCS with the angle unit "Meter" (RIEGL) -> the WKT's own AUTHORITY code
+* compound CRS -> the horizontal part is used for checks and transformations (no geoid grid)
+EPSG identification uses ``min_confidence = 25``.
+"""
+from __future__ import annotations
+
+import re
+import struct
+from dataclasses import dataclass, field
+from functools import lru_cache
+
+from . import geo
+
+MIN_CONFIDENCE = 25
+
+
+@dataclass
+class CrsInfo:
+    source: str                 # file_wkt | file_geokeys | file_citation | (later: source_crs_*, local)
+    crs: object                 # pyproj.CRS as found (after repairs), may be compound
+    horizontal: object          # pyproj.CRS used for checks / transformations
+    epsg: int | None
+    repairs: list = field(default_factory=list)
+    raw: str = ""               # the text the CRS was read from
+
+    @property
+    def name(self) -> str:
+        return self.crs.name
+
+    @property
+    def kind(self) -> str:
+        h = self.horizontal
+        if h.is_geocentric:
+            return "geocentric"
+        if h.is_geographic:
+            return "geographic"
+        if h.is_projected:
+            return "projected"
+        return "engineering"
+
+    def to_sf_crs(self) -> geo.Crs:
+        """The sf-like object used by the JSON writer (input = EPSG:xxxx when identified)."""
+        w = self.crs.to_wkt("WKT2_2019", pretty=True)
+        inp = f"EPSG:{self.epsg}" if self.epsg else self.raw or self.crs.name
+        if self.crs.is_compound:
+            try:
+                v = self.crs.sub_crs_list[1].to_epsg(min_confidence=MIN_CONFIDENCE)
+            except Exception:  # noqa: BLE001
+                v = None
+            inp = f"EPSG:{self.epsg}+{v}" if (self.epsg and v) else self.crs.name
+        return geo.Crs(inp, w, self.epsg, self.crs)
+
+
+def _pyproj():
+    return geo._pyproj()
+
+
+# ---------------------------------------------------------------------------
+# GeoKeys
+# ---------------------------------------------------------------------------
+@dataclass
+class GeoKeys:
+    keys: dict
+    doubles: tuple
+    ascii: str
+
+    def value(self, key):
+        if key not in self.keys:
+            return None
+        loc, cnt, val = self.keys[key]
+        if loc == 0:
+            return val
+        if loc == 34736:
+            return self.doubles[val] if val < len(self.doubles) else None
+        if loc == 34737:
+            return self.ascii[val:val + cnt].rstrip("|\0 ")
+        return None
+
+
+def read_geokeys(hdr) -> GeoKeys | None:
+    keys = doubles = asc = None
+    for v in list(hdr.vlrs) + list(hdr.evlrs):
+        if v.user_id != "LASF_Projection" or not v.data:
+            continue
+        if v.record_id == 34735 and keys is None:
+            keys = {k: (loc, cnt, val) for k, loc, cnt, val in geo.geokey_entries(v.data)}
+        elif v.record_id == 34736 and doubles is None:
+            doubles = struct.unpack_from("<%dd" % (len(v.data) // 8), v.data, 0)
+        elif v.record_id == 34737 and asc is None:
+            asc = v.data.decode("latin-1")
+    if keys is None:
+        return None
+    return GeoKeys(keys, doubles or (), asc or "")
+
+
+_UNITS = {9001: "m", 9002: "ft", 9003: "us-ft"}
+_TRANSFORMS = {
+    1: "tmerc", 7: "merc", 8: "lcc2", 9: "lcc1", 11: "aea",
+}
+
+
+def _from_user_defined(gk: GeoKeys):
+    """Rebuild a user-defined projected CRS (3072 = 32767) from its parameters."""
+    pyproj = _pyproj()
+    ct = gk.value(3075)
+    if ct not in _TRANSFORMS:
+        return None
+    g = lambda k, d=0.0: float(gk.value(k)) if gk.value(k) is not None else d  # noqa: E731
+    gcs = gk.value(2048)
+    if gcs not in (None, 0, 32767):
+        datum = f"+init=epsg:{gcs}"
+        try:
+            base = pyproj.CRS.from_epsg(int(gcs))
+            ell = base.ellipsoid
+            datum = f"+a={ell.semi_major_metre} +rf={ell.inverse_flattening}"
+        except Exception:  # noqa: BLE001
+            datum = "+datum=WGS84"
+    elif gk.value(2057) is not None:
+        a = g(2057)
+        rf = g(2059) if gk.value(2059) is not None else None
+        b = g(2058) if gk.value(2058) is not None else None
+        datum = f"+a={a} +rf={rf}" if rf else (f"+a={a} +b={b}" if b else "+datum=WGS84")
+    else:
+        datum = "+datum=WGS84"
+    units = _UNITS.get(gk.value(3076) or 9001, "m")
+    kind = _TRANSFORMS[ct]
+    if kind == "tmerc":
+        p = (f"+proj=tmerc +lat_0={g(3081)} +lon_0={g(3080)} +k={g(3092, 1.0)} "
+             f"+x_0={g(3082)} +y_0={g(3083)}")
+    elif kind == "merc":
+        p = f"+proj=merc +lon_0={g(3080)} +k={g(3092, 1.0)} +x_0={g(3082)} +y_0={g(3083)}"
+    elif kind == "lcc2":
+        p = (f"+proj=lcc +lat_1={g(3078)} +lat_2={g(3079)} +lat_0={g(3085)} +lon_0={g(3084)} "
+             f"+x_0={g(3086)} +y_0={g(3087)}")
+    elif kind == "lcc1":
+        p = (f"+proj=lcc +lat_1={g(3081)} +lat_0={g(3081)} +lon_0={g(3080)} +k_0={g(3092, 1.0)} "
+             f"+x_0={g(3082)} +y_0={g(3083)}")
+    else:
+        p = (f"+proj=aea +lat_1={g(3078)} +lat_2={g(3079)} +lat_0={g(3085)} +lon_0={g(3084)} "
+             f"+x_0={g(3086)} +y_0={g(3087)}")
+    if kind == "tmerc" and gcs not in (None, 0, 32767) and units == "m":
+        # keep the datum of the GeographicTypeGeoKey so that EPSG identification is unambiguous
+        try:
+            from pyproj.crs import ProjectedCRS
+            from pyproj.crs.coordinate_operation import TransverseMercatorConversion
+            conv = TransverseMercatorConversion(latitude_natural_origin=g(3081), longitude_natural_origin=g(3080),
+                                                false_easting=g(3082), false_northing=g(3083),
+                                                scale_factor_natural_origin=g(3092, 1.0))
+            return ProjectedCRS(conversion=conv, geodetic_crs=pyproj.CRS.from_epsg(int(gcs)))
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        return pyproj.CRS.from_proj4(f"{p} {datum} +units={units} +no_defs +type=crs")
+    except Exception:  # noqa: BLE001
+        return None
+
+
+@lru_cache(maxsize=1)
+def _epsg_names():
+    pyproj = _pyproj()
+    out = {}
+    for info in pyproj.database.query_crs_info(auth_name="EPSG"):
+        out.setdefault(info.name.lower(), int(info.code))
+    return out
+
+
+def _from_citation(gk: GeoKeys):
+    names = _epsg_names()
+    for key in (3073, 1026, 2049):
+        txt = gk.value(key)
+        if not txt:
+            continue
+        for part in re.split(r"[|\n]", str(txt)):
+            part = part.strip()
+            if part.lower() in names:
+                return names[part.lower()], part
+    return None
+
+
+# ---------------------------------------------------------------------------
+# WKT
+# ---------------------------------------------------------------------------
+_ROOT_AUTH = re.compile(r'AUTHORITY\["EPSG",\s*"?(\d+)"?\]\]\s*$')
+
+
+def _parse_wkt(text: str, repairs: list):
+    pyproj = _pyproj()
+    t = text.strip().rstrip("\0")
+    if not t:
+        return None
+    if _geogcs_angle_unit_is_meter(t):
+        m = _ROOT_AUTH.search(t)
+        if m:
+            code = int(m.group(1))
+            try:
+                crs = pyproj.CRS.from_epsg(code)
+                repairs.append(f"The WKT gives the geographic angle unit as \"Meter\"; used the WKT's own "
+                               f"AUTHORITY code EPSG:{code}.")
+                return crs
+            except Exception:  # noqa: BLE001
+                pass
+    try:
+        return pyproj.CRS.from_wkt(t)
+    except Exception:  # noqa: BLE001
+        try:
+            return pyproj.CRS.from_user_input(t)
+        except Exception:  # noqa: BLE001
+            return None
+
+
+def _geogcs_angle_unit_is_meter(t: str) -> bool:
+    """True when the GEOGCS[...] block's own UNIT (depth 1 inside GEOGCS) is "Meter"."""
+    i = t.upper().find("GEOGCS[")
+    if i < 0:
+        return False
+    depth = 0
+    j = i + len("GEOGCS")
+    start = j
+    for k in range(j, len(t)):
+        if t[k] == "[":
+            depth += 1
+        elif t[k] == "]":
+            depth -= 1
+            if depth == 0:
+                block = t[start:k + 1]
+                break
+    else:
+        return False
+    # scan the direct children of GEOGCS for UNIT[...]
+    depth = 0
+    for m in re.finditer(r'\[|\]|UNIT\["([^"]*)"', block, flags=re.IGNORECASE):
+        tok = m.group(0)
+        if tok == "[":
+            depth += 1
+        elif tok == "]":
+            depth -= 1
+        elif depth == 1 and m.group(1).lower() in ("meter", "metre"):
+            return True
+    return False
+
+
+def _finish(source, crs, repairs, raw) -> CrsInfo:
+    pyproj = _pyproj()
+    if crs.is_bound:
+        repairs.append("Dropped the datum shift (TOWGS84 / BoundCRS) and used its source CRS.")
+        crs = crs.source_crs
+    horizontal = crs
+    if crs.is_compound:
+        horizontal = crs.sub_crs_list[0]
+        if horizontal.is_bound:
+            horizontal = horizontal.source_crs
+        repairs.append(f"Compound CRS: the horizontal part \"{horizontal.name}\" is used for checks and "
+                       f"transformations.")
+    epsg = None
+    try:
+        epsg = horizontal.to_epsg(min_confidence=MIN_CONFIDENCE)
+    except Exception:  # noqa: BLE001
+        epsg = None
+    if epsg is not None:
+        ident = horizontal.to_json_dict().get("id", {})
+        if not (ident.get("authority") == "EPSG" and int(ident.get("code", -1)) == epsg):
+            repairs.append(f"Identified the CRS as EPSG:{epsg}.")
+        try:
+            horizontal = pyproj.CRS.from_epsg(epsg)
+            if not crs.is_compound:
+                crs = horizontal
+        except Exception:  # noqa: BLE001
+            pass
+    return CrsInfo(source, crs, horizontal, epsg, repairs, raw)
+
+
+def read_crs(hdr) -> CrsInfo | None:
+    """The CRS of a LAS header, or None when the file names no usable CRS."""
+    pyproj = _pyproj()
+    # 1) WKT record, VLR first, then EVLR, regardless of the global-encoding bit
+    w = geo.header_wkt(hdr)
+    if w.strip():
+        repairs: list = []
+        if not hdr.wkt_bit:
+            repairs.append("The WKT record was used although the global-encoding WKT bit is not set.")
+        crs = _parse_wkt(w, repairs)
+        if crs is not None:
+            return _finish("file_wkt", crs, repairs, w)
+    gk = read_geokeys(hdr)
+    if gk is None:
+        return None
+    repairs = []
+    if hdr.wkt_bit:
+        repairs.append("The WKT bit is set but the WKT record is empty or missing; used the GeoKeys.")
+    # 2) GeoKeys EPSG
+    pcs = gk.value(3072)
+    model = gk.value(1024)
+    code = None
+    if pcs not in (None, 0, 32767):
+        code = int(pcs)
+    elif model in (2, 3) and gk.value(2048) not in (None, 0, 32767):
+        code = int(gk.value(2048))
+    if code is not None:
+        try:
+            return _finish("file_geokeys", pyproj.CRS.from_epsg(code), repairs, f"EPSG:{code}")
+        except Exception:  # noqa: BLE001
+            pass
+    # 3) user-defined GeoKeys
+    ud_info = None
+    if pcs == 32767:
+        crs = _from_user_defined(gk)
+        if crs is not None:
+            repairs.append("Rebuilt the user-defined GeoKeys projection from its parameters.")
+            ud_info = _finish("file_geokeys", crs, repairs, crs.name)
+            if ud_info.epsg is not None:
+                return ud_info
+    # 4) citation text
+    c = _from_citation(gk)
+    if c is not None:
+        code, txt = c
+        repairs.append(f"Took the CRS from the GeoTIFF citation \"{txt}\".")
+        return _finish("file_citation", pyproj.CRS.from_epsg(code), repairs, txt)
+    return ud_info  # a user-defined projection that could not be identified, or None

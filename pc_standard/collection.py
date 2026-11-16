@@ -155,7 +155,13 @@ def run_collection(f: str, output_folder: str, approx_lon, approx_lat, res: Reso
         if hdr.point_format in (4, 5, 9, 10):
             raise RError("Error in data.table::uniqueN(vec, na.rm = TRUE) : x must be an atomic vector or a data.frame/data.table")
         layout = column_layout(hdr)
-        crs = geo.las_crs(hdr)
+        from . import crsread
+        _ci = crsread.read_crs(hdr)
+        if _ci is not None:
+            _full = _ci.to_sf_crs()
+            crs = geo.Crs(_full.input, _full.wkt, _full.epsg, _ci.horizontal)
+        else:
+            crs = geo.NA_CRS
         stats = StatsSet(layout, hdr.point_count)
         hull = geo.HullAccumulator()
         n = 0

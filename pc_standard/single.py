@@ -102,7 +102,14 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
     names = [n for n, _ in layout]
     kinds = dict(layout)
     n_total = hdr.point_count
-    crs_in = geo.las_crs(hdr)
+    from . import crsread
+    crs_info = crsread.read_crs(hdr)  # 1.3.0 CRS reader
+    if crs_info is not None:
+        full = crs_info.to_sf_crs()
+        crs_in = geo.Crs(full.input, full.wkt, full.epsg, crs_info.horizontal)
+    else:
+        crs_in = geo.NA_CRS
+    crs_121 = geo.las_crs(hdr)
 
     # ------------------------------------------------------------------ pass A
     stats_pre = StatsSet(layout, n_total)
@@ -163,9 +170,6 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
         log.error("Z coordinate range is not plausible: < -100 or > 5500")
 
     ring = hull.result()  # R: chull on all points (sampled above 5e8 points, unseeded)
-    if geo.is_longlat(crs_in) and ring.size and np.any(np.abs(ring[:, 1]) > 90):
-        # lidR::st_area(las) builds an s2 geometry from the hull; s2 rejects latitudes beyond 90 degrees
-        raise RError("Error in wk_handle.wk_wkb(wkb, s2_geography_writer(oriented = oriented,  : \n  Loop 0 is not valid (latitude beyond 90 degrees)")
     covered_area = geo.polygon_area(ring) if ring.shape[0] >= 3 else 0.0
     point_density = n / covered_area if covered_area > 0 else math.inf
     log.info(f"Point density: {r_num(point_density)} points/m², minimum threshold: {min_density} points/m²")
@@ -239,6 +243,14 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
 
     shift = None
     crs_out = crs_in
+    if crs_info is not None and is_transformable and (crs_121.is_na or crs_info.repairs):
+        # the CRS was found where 1.2.1 did not look (or repaired): write it into the header
+        if hdr.version_minor >= 4 or not (crs_info.epsg and crs_info.horizontal.is_projected):
+            rh.set_wkt(crs_info.crs.to_wkt("WKT1_GDAL"))
+        else:
+            rh.set_epsg(crs_info.epsg)
+        for r in crs_info.repairs:
+            log.warn(f"CRS repair: {r}")
     if not is_transformable:
         log.error("CRS is not transformable to epsg:4978")
         log.warn("Reoffset dataset to 0,0,0, fake-CRS will be set to EPSG:4978")

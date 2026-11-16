@@ -7,3 +7,22 @@ REASONS = [
     (r"^s_reject_", r"exit status|\(file\)", "fix 1 (3DT-2048/2585): unusable input rejected, nothing written"),
     (r"^s_(scale_0002|scale_0003_nondecimal|dji_degrees_1e-8)$", r".", "fix 1: odd but valid scale factors are read (1.2.1 stopped)"),
 ]
+# fix 2: CRS reader
+NEWCRS = (r"^(r_uls_on_39M_pf1|r_uls_off_52M_pf1|c_br01_uls|s_p1368_las12_wkt_geokeys32767|s_riegl_userdefined_utm17n|"
+          r"s_wkt_bit_empty_wkt|s_wsl_pf7_bit_unset_compd|s_userdefined_32767_wrap|s_dji_degrees_1e-8)$")
+REASONS += [
+    (NEWCRS, r".", "fix 2: CRS found where 1.2.1 found none (WKT with bit unset, empty WKT + GeoKeys, user-defined "
+                   "GeoKeys); no 0,0,0 shift, coordinates unchanged, hull written, CRS written to the header"),
+    (r".", r"(/crs(/input|/wkt)?|first_crs/(input|wkt)|crs_epsg_values)$",
+     "fix 2: CRS read by the 1.3.0 reader; crs fields name the identified EPSG code"),
+    (r"^s_(towgs84_wkt|riegl_meter_angle_32630|geokey_2048_only)$", r"vlr LASF_Projection|offset_to_point_data|log messages",
+     "fix 2: repaired/found CRS written into the header and logged"),
+    (r"^s_(towgs84_wkt|riegl_meter_angle_32630|wsl_pf7_bit_unset_compd|geokey_2048_only)$", r"log messages",
+     "fix 2: CRS repairs logged"),
+]
+REASONS += [
+    (r"^s_epsg4326_utm_coords$", r".", "fix 2: no s2 crash for a geographic CRS over projected coordinates; the hull "
+                                       "check marks the CRS implausible and the file is processed (fallback)"),
+    (r"^s_riegl_meter_angle_32630$", r".", "fix 2: \"Meter\" angle unit repaired to EPSG:32630; the hull is now in "
+                                           "the right place and the CRS is written to the header"),
+]

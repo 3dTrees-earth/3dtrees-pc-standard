@@ -46,6 +46,12 @@ def make_las(path, pf=1, version="1.2", n=2000, x0=413000.0, y0=5318000.0, z0=25
     for v in vlrs:
         las.header.vlrs.append(v)
     las.write(str(path))
+    if wkt is not None and wkt_bit is False:  # laspy sets the bit for WKT records; clear it
+        with open(path, "r+b") as f:
+            f.seek(6)
+            ge = struct.unpack("<H", f.read(2))[0] & ~0x10
+            f.seek(6)
+            f.write(struct.pack("<H", ge))
     return str(path)
 
 

@@ -72,7 +72,10 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv=None) -> int:
     res = Resources.from_env()
     res.apply_threads()
-    args = build_parser().parse_args(argv)
+    try:
+        args = build_parser().parse_args(argv)
+    except SystemExit as e:  # R's argparse stops with status 1
+        return 1 if e.code else 0
     if not os.path.exists(args.dataset_path):
         _stop(f"Input dataset path does not exist: {args.dataset_path}")
     if not os.path.isdir(args.output_dir):

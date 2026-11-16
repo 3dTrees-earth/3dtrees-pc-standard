@@ -26,10 +26,23 @@ def list_las_files(folder: str) -> list[str]:
     return [os.path.join(folder, n) for n in names]
 
 
+_PUNCT = " _-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$"
+
+
+def _primary(ch: str):
+    if ch in _PUNCT:
+        return (0, _PUNCT.index(ch))
+    if ch.isdigit():
+        return (1, ord(ch))
+    if ch.isalpha():
+        return (2, ch.lower())
+    return (3, ord(ch))
+
+
 def r_collate_key(s: str):
-    """Approximation of glibc en_US.UTF-8 collation used by R's sort() in the image."""
-    base = "".join(ch for ch in s.lower() if ch.isalnum())
-    return (base, s.swapcase())
+    """sort() order of R in the 1.2.1 image (glibc en_US.UTF-8 / ISO 14651):
+    punctuation < digits < letters, case ignored first, lower case before upper case."""
+    return (tuple(_primary(c) for c in s), tuple(0 if c.islower() else 1 for c in s))
 
 
 def r_format_num(x: float, digits: int = 7) -> str:
@@ -92,7 +105,33 @@ def sphere_centroid(rings: list[np.ndarray]) -> tuple[float, float]:
     if nrm == 0:
         raise ValueError("degenerate")
     total /= nrm
+    # the hull rings are clockwise (negative signed area); s2 builds the loops
+    # with the smaller-area interpretation, i.e. the polygons themselves
+    if np.dot(total, _mean_vec(rings)) < 0:
+        total = -total
     return math.degrees(math.atan2(total[1], total[0])), math.degrees(math.asin(max(-1.0, min(1.0, total[2]))))
+
+
+def _mean_vec(rings):
+    v = np.zeros(3)
+    for r in rings:
+        lon = np.radians(r[:, 0])
+        lat = np.radians(r[:, 1])
+        v += np.column_stack([np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)]).sum(axis=0)
+    return v
+
+
+def _s2_invalid_multipolygon(rings) -> bool:
+    """s2 rejects a MULTIPOLYGON whose polygons' boundaries cross or touch (sf then
+    falls back to the bbox centre in collection_centroid)."""
+    import shapely
+
+    polys = [shapely.Polygon(r) for r in rings]
+    for i in range(len(polys)):
+        for j in range(i + 1, len(polys)):
+            if shapely.intersects(polys[i].boundary, polys[j].boundary):
+                return True
+    return False
 
 
 def is_valid_wgs84_point(lon, lat) -> bool:
@@ -131,7 +170,10 @@ def run_collection(f: str, output_folder: str, approx_lon, approx_lat, res: Reso
 
     # 1) CRS homogeneity
     crs_list = [fi["crs"] for fi in files_info]
-    crs_epsg = [c.epsg for c in crs_list]
+    # sapply(crs_list, function(x) x$epsg): NA crs give NA_character_, which turns
+    # the whole vector into character ("32632") when mixed with codes
+    epsg_kind = "chr" if any(c.is_na for c in crs_list) else "int"
+    crs_epsg = [None if c.epsg is None else (str(c.epsg) if epsg_kind == "chr" else c.epsg) for c in crs_list]
     unique_epsg = list(dict.fromkeys(crs_epsg))
     labels = [c.label() for c in crs_list]
     homogeneous_crs = len(set(labels)) == 1
@@ -249,6 +291,8 @@ def run_collection(f: str, output_folder: str, approx_lon, approx_lat, res: Reso
         centroid = None
         if mp_is_wgs84:
             try:
+                if _s2_invalid_multipolygon(wgs_rings):
+                    raise ValueError("s2: loops cross")
                 lon, lat = sphere_centroid(wgs_rings)
                 if is_valid_wgs84_point(lon, lat):
                     centroid = _centroid(lon, lat, "geometry")
@@ -316,7 +360,7 @@ def run_collection(f: str, output_folder: str, approx_lon, approx_lat, res: Reso
         ("n_tiles", RVec("int", [len(files_info)])),
         ("homogeneous_crs", RVec("lgl", [homogeneous_crs])),
         ("first_crs", crs_list_json(crs_list[0])),
-        ("crs_epsg_values", RVec("int", unique_epsg)),
+        ("crs_epsg_values", RVec(epsg_kind, unique_epsg)),
         ("homogeneous_attribute_names", RVec("lgl", [homogeneous_attr_names])),
         ("reference_attribute_names", RVec("chr", ref_attr_names)),
         ("homogeneous_attribute_types", RVec("lgl", [homogeneous_attr_types])),

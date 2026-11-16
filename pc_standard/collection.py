@@ -176,11 +176,14 @@ def run_collection(f: str, output_folder: str, approx_lon, approx_lat, res: Reso
         stats = StatsSet(layout, hdr.point_count)
         hull = geo.HullAccumulator()
         n = 0
-        for raw in iter_raw_chunks(hdr, res.chunk_points(hdr.record_length)):
-            cols = decode_points(hdr, raw)
-            stats.add_chunk(cols)
-            hull.add(cols["X"], cols["Y"])
-            n += raw.shape[0]
+        from concurrent.futures import ThreadPoolExecutor
+        from .lasio import iter_decoded
+        with ThreadPoolExecutor(max_workers=max(1, res.cores)) as pool:
+            for raw, cols in iter_decoded(hdr, res.chunk_points(hdr.record_length)):
+                fut = pool.submit(hull.add, cols["X"], cols["Y"])
+                stats.add_chunk(cols, pool)
+                fut.result()
+                n += raw.shape[0]
         files_info.append({
             "id": i, "f_name": os.path.basename(file), "crs": crs,
             "attributes": [nm for nm, _ in layout], "attr_types": [R_CLASS[k] for _, k in layout],

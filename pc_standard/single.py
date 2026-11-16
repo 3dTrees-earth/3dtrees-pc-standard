@@ -92,8 +92,9 @@ def run_single(f: str, output_folder: str, min_density: int, removeable_attribut
         _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_tmp_path, min_density,
                          removeable_attributes, log, res, source_crs, source_crs_origin, timer)
     except Rejected:
-        for p in (log_path, metadata_tmp_path, metadata_path, os.path.join(output_folder, fname + ".laz"),
-                  os.path.join(output_folder, fname + "_convex_hull_wgs84.GeoJSON")):
+        import glob as _glob
+        for p in [log_path, metadata_tmp_path, metadata_path, os.path.join(output_folder, fname + "_convex_hull_wgs84.GeoJSON")] \
+                + _glob.glob(os.path.join(output_folder, f".{fname}.laz.*.tmp")):
             if os.path.exists(p):
                 os.remove(p)
         raise
@@ -358,7 +359,10 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
 
     # ------------------------------------------------------------------ pass B
     output_file = fname + ".laz"
-    out_path = os.path.join(output_folder, output_file)
+    final_path = os.path.join(output_folder, output_file)
+    # write to a temporary name: the output may have the input's name (Galaxy: ./input.laz),
+    # possibly a symlink to the source dataset, and the input is still read while writing
+    out_path = os.path.join(output_folder, f".{output_file}.{os.getpid()}.tmp")
     writer = LasWriter(out_path, version_major=1, version_minor=4, header_size=375,
                        file_source_id=hdr.file_source_id, global_encoding=0x10, guid=hdr.guid,
                        creation_day=hdr.creation_day, creation_year=hdr.creation_year, point_format=lay.pf_out,
@@ -384,8 +388,12 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
             rec, rn = writer14.encode_records(hdr, raw, lay, Xi, Yi, Zi, est, zero)
             writer.write_records(rec, Xi, Yi, Zi, rn)
         writer.global_encoding = 0x10 | (1 if est.gps_outside_week else 0)
-    finally:
+    except BaseException:
         writer.close()
+        if os.path.exists(out_path):
+            os.remove(out_path)
+        raise
+    writer.close()
     if est.clamped_returns:
         log.warn(f"{est.clamped_returns} points had return numbers outside 1..n; they were clamped.")
 
@@ -400,6 +408,7 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
             if os.path.exists(p_):
                 os.remove(p_)
         raise
+    os.replace(out_path, final_path)  # verified: put the file under its final name
     out_names = [nm for nm, _ in column_layout(out_hdr)]
     post_stats = stats_post.to_rlist()
     timer.start("hull GeoJSON and metadata")

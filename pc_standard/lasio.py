@@ -151,7 +151,12 @@ def read_header(path: str) -> LasHeader:
                 res, uid, rid, ln, desc = struct.unpack("<H16sHQ32s", vh)
                 data = f.read(ln)
                 hdr.evlrs.append(VLR(_cstr(uid), rid, _cstr(desc), data, res, True))
-    hdr.compressed = hdr.compressed or any(v.user_id == LASZIP_USER_ID and v.record_id == LASZIP_RECORD_ID for v in hdr.vlrs)
+    # Some writers drop the compression bit but keep the LASzip VLR, others decompress and keep
+    # the VLR. The VLR counts only when the file is too small to hold the points uncompressed.
+    if not hdr.compressed and any(v.user_id == LASZIP_USER_ID and v.record_id == LASZIP_RECORD_ID
+                                  for v in hdr.vlrs):
+        plain_end = hdr.offset_to_point_data + hdr.point_count * hdr.record_length
+        hdr.compressed = os.path.getsize(path) < plain_end
     _parse_extra_bytes(hdr)
     return hdr
 
@@ -215,6 +220,13 @@ def _parse_extra_bytes(hdr: LasHeader) -> None:
         if dtype > 10:
             hdr.eb_dropped.append(name)  # array types: not supported by the rlas streamer
             continue
+        # Two fields with one name make the output unreadable (laspy, PDAL): number the repeats.
+        taken = {e.name for e in hdr.extra_bytes}
+        if eb.name in taken:
+            n = 2
+            while f"{name}_{n}" in taken:
+                n += 1
+            eb.name = f"{name}_{n}"
         hdr.extra_bytes.append(eb)
 
 

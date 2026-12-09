@@ -103,6 +103,15 @@ def plan_layout(hdr: LasHeader, drop: set) -> OutputLayout:
                 break
             for c in range(dim):
                 fname = name if dim == 1 else f"{name}_{c}"
+                taken = {f.name for f in lay.eb}
+                if dim == 1 and fname in taken:
+                    # Same numbering as lasio._parse_extra_bytes, so the columns match.
+                    n = 2
+                    while f"{name}_{n}" in taken:
+                        n += 1
+                    fname = f"{name}_{n}"
+                    lay.notes.append(f"Two extra-bytes fields were named \"{name}\"; the repeat is now \"{fname}\".")
+                    rec = rec[:4] + fname.encode("latin-1")[:32].ljust(32, b"\0") + rec[36:]
                 if fname in drop:
                     lay.notes.append(f"Attribute \"{fname}\" removed on request (--removeable_attributes).")
                     continue

@@ -15,6 +15,10 @@ Rewritten in Python (the 1.2.1 R code stays in `src/`, its image in `Dockerfile.
   - scale factors outside {1, 0.5, 0.25}·10⁻ᵏ;
   - a geographic CRS over projected coordinates;
   - one-point tiles in collections.
+- A plain LAS file that kept a LASzip record from an earlier decompression was read as LAZ and
+  rejected; the record now counts only when the file is too small to hold the points uncompressed.
+- Two extra-bytes fields with one name produced an output that laspy and PDAL cannot read; the
+  repeat is now numbered (`deviation_2`) and the metadata notes it.
 - `crs_epsg_values` turned into strings when one file had no CRS; it is now integers with `null` for none.
 - Statistics (median, q05, q95, distinct) stopped at 50 million distinct values per attribute, and a file
   with several such attributes needed far more memory than the grant (60 M points with distinct X, Y, Z

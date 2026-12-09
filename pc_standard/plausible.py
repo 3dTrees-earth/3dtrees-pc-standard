@@ -11,6 +11,10 @@ A CRS is usable when all of these hold for the header bounds:
    then minor islands).  This replaces 1.2.1's land check, which never failed.
 
 A failing CRS is treated as "no usable CRS"; the reasons are returned as sentences.
+
+classify() splits the reasons into hard ones (the coordinates cannot be in this CRS at all:
+wrong units, not transformable, outside the area of use) and soft ones (at sea, an unusually
+wide geographic span).  A CRS a person gave with --source-crs only stops on hard reasons.
 """
 from __future__ import annotations
 
@@ -43,29 +47,36 @@ def _ll_points(crs, mins, maxs):
 
 def check(crs, mins, maxs) -> list[str]:
     """Empty list = plausible; otherwise one sentence per failed test."""
+    hard, soft = classify(crs, mins, maxs)
+    return hard + soft
+
+
+def classify(crs, mins, maxs) -> tuple[list[str], list[str]]:
+    """(hard, soft) reasons why the CRS does not fit the header bounds; both empty = plausible."""
     if crs is None:
-        return ["No CRS."]
+        return ["No CRS."], []
     problems: list[str] = []
+    soft: list[str] = []
     x0, y0, z0 = mins
     x1, y1, z1 = maxs
     if crs.is_geographic:
         if not (-180 <= x0 <= x1 <= 180 and -90 <= y0 <= y1 <= 90):
-            return [f"The coordinates ({x0:.3f} … {x1:.3f}, {y0:.3f} … {y1:.3f}) are not longitudes/latitudes, "
-                    f"but {crs.name} is geographic."]
+            return ([f"The coordinates ({x0:.3f} … {x1:.3f}, {y0:.3f} … {y1:.3f}) are not longitudes/latitudes, "
+                    f"but {crs.name} is geographic."], [])
         if x1 - x0 > 5 or y1 - y0 > 5:
-            problems.append(f"The data span more than 5 degrees, implausible for a point cloud in {crs.name}.")
+            soft.append(f"The data span more than 5 degrees, implausible for a point cloud in {crs.name}.")
     if crs.is_geocentric:
         r = math.sqrt(((x0 + x1) / 2) ** 2 + ((y0 + y1) / 2) ** 2 + ((z0 + z1) / 2) ** 2)
         if abs(r - 6371000.0) > 100000.0:
-            return [f"The coordinates lie {r / 1000:.0f} km from the Earth's centre, not near its surface, "
-                    f"but {crs.name} is Earth-centred."]
+            return ([f"The coordinates lie {r / 1000:.0f} km from the Earth's centre, not near its surface, "
+                    f"but {crs.name} is Earth-centred."], [])
     try:
         lon, lat = _ll_points(crs, mins, maxs)
     except Exception as e:  # noqa: BLE001
-        return [f"The header bounds cannot be transformed from {crs.name} to WGS 84 ({e})."]
+        return ([f"The header bounds cannot be transformed from {crs.name} to WGS 84 ({e})."], [])
     if not (np.all(np.isfinite(lon)) and np.all(np.isfinite(lat))
             and np.all(np.abs(lon) <= 180) and np.all(np.abs(lat) <= 90)):
-        return [f"The header bounds do not map to valid longitudes/latitudes in {crs.name}."]
+        return ([f"The header bounds do not map to valid longitudes/latitudes in {crs.name}."], [])
     aou = crs.area_of_use
     if aou is not None:
         w, s, e, n = aou.west - MARGIN_DEG, aou.south - MARGIN_DEG, aou.east + MARGIN_DEG, aou.north + MARGIN_DEG
@@ -80,5 +91,5 @@ def check(crs, mins, maxs) -> list[str]:
     on_land = any(geo.point_on_land(float(a), float(b), "ne_10m_land.shp") for a, b in zip(lon, lat)) or \
         any(geo.point_on_land(float(a), float(b), "ne_10m_minor_islands.shp") for a, b in zip(lon, lat))
     if not on_land:
-        problems.append(f"Neither the centre ({lon[0]:.4f}, {lat[0]:.4f}) nor a corner of the data lies on land.")
-    return problems
+        soft.append(f"Neither the centre ({lon[0]:.4f}, {lat[0]:.4f}) nor a corner of the data lies on land.")
+    return problems, soft

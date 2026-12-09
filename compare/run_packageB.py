@@ -2,7 +2,7 @@
 
 Usage: python compare/run_packageB.py INPUTS_DIR RUNS_DIR OUT_MD
 Each file runs once as is; datasets that need a stored CRS run a second time with
---source-crs <expected EPSG> --source-crs-origin uploader.
+--source-crs <expected EPSG>.
 """
 from __future__ import annotations
 
@@ -65,7 +65,7 @@ def main(inputs, runs, out_md):
             jobs.append((ds, f, inp, os.path.join(runs, str(ds), f, "plain"), [], "as is"))
             if ds in NEEDS_SOURCE:
                 jobs.append((ds, f, inp, os.path.join(runs, str(ds), f, "uploader"),
-                             ["--source-crs", EXP[ds][0], "--source-crs-origin", "uploader"], "uploader CRS"))
+                             ["--source-crs", EXP[ds][0]], "uploader CRS"))
 
     def go(j):
         ds, f, inp, out, extra, mode = j

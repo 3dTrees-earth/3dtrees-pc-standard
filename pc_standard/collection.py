@@ -151,7 +151,7 @@ def is_valid_wgs84_point(lon, lat) -> bool:
 
 
 def run_collection(f: str, output_folder: str, approx_lon, approx_lat, res: Resources,
-                   source_crs: str | None = None, source_crs_origin: str = "detected") -> None:
+                   source_crs: str | None = None, log=None) -> None:
     files = list_las_files(f)
     files_info = []
     for i, file in enumerate(files, start=1):
@@ -167,7 +167,9 @@ def run_collection(f: str, output_folder: str, approx_lon, approx_lat, res: Reso
             from . import plausible
             if plausible.check(_ci.horizontal, hdr.mins, hdr.maxs):
                 _ci = None
-        _ci, _notes = crsread.resolve(_ci, source_crs, source_crs_origin, hdr.mins, hdr.maxs)
+        _ci, _notes = crsread.resolve(_ci, source_crs, hdr.mins, hdr.maxs)
+        for n_ in _notes:  # log only (3DT-3544)
+            (log.warn if log is not None else print)(f"{os.path.basename(file)}: {n_}")
         if _ci is not None:
             _full = _ci.to_sf_crs()
             crs = geo.Crs(_full.input, _full.wkt, _full.epsg, _ci.horizontal)
@@ -460,11 +462,10 @@ def run_collection(f: str, output_folder: str, approx_lon, approx_lat, res: Reso
                               ("warnings", RVec("chr", gate_warnings, asis=True)),
                               ("tiles_far_from_others", RVec("chr", far, asis=True))])),
     ])
+    if log is not None:
+        log.info(f"Standardization collection check; resources: {res.cores} cores, {res.memory_mb} MB")
     doc = RList.named([("collection", collection),
-                       ("files", RList(files_json, [fi["f_name"] for fi in files_info])),
-                       ("tool_version", RVec("chr", ["1.3.0"])),
-                       ("resources", RList.named([("cores", RVec("int", [res.cores])),
-                                                  ("memory_mb", RVec("int", [res.memory_mb]))]))])
+                       ("files", RList(files_json, [fi["f_name"] for fi in files_info]))])
     with open(os.path.join(output_folder, "collection_summary.json"), "w", encoding="utf-8") as fh:
         fh.write(dumps_pretty(doc) + "\n")
     if gate_errors:

@@ -60,7 +60,7 @@ def _check_scale(s: float) -> bool:
 
 
 def run_single(f: str, output_folder: str, min_density: int, removeable_attributes, log: RLogger,
-               res: Resources, source_crs: str | None = None, source_crs_origin: str = "detected") -> None:
+               res: Resources, source_crs: str | None = None) -> None:
     from .validate import Rejected, check_input
     from .resources import StepTimer
 
@@ -70,7 +70,7 @@ def run_single(f: str, output_folder: str, min_density: int, removeable_attribut
     if source_crs:
         from . import crsread as _cr
         # validate the source CRS before anything is written
-        _cr.resolve(None, source_crs, source_crs_origin, hdr0.mins, hdr0.maxs)
+        _cr.resolve(None, source_crs, hdr0.mins, hdr0.maxs)
     fname = os.path.basename(f)
     import re
     fname = re.sub(r"\.las$|\.laz$", "", fname, count=1)
@@ -90,7 +90,7 @@ def run_single(f: str, output_folder: str, min_density: int, removeable_attribut
     log.to_file(log_path)
     try:
         _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_tmp_path, min_density,
-                         removeable_attributes, log, res, source_crs, source_crs_origin, timer)
+                         removeable_attributes, log, res, source_crs, timer)
     except Rejected:
         import glob as _glob
         for p in [log_path, metadata_tmp_path, metadata_path, os.path.join(output_folder, fname + "_convex_hull_wgs84.GeoJSON")] \
@@ -101,7 +101,7 @@ def run_single(f: str, output_folder: str, min_density: int, removeable_attribut
 
 
 def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_tmp_path, min_density,
-                     removeable_attributes, log, res, source_crs=None, source_crs_origin="detected", timer=None):
+                     removeable_attributes, log, res, source_crs=None, timer=None):
     from .validate import Rejected
     log.info(f"Attempting to read file directly: {f}")
     log.info(f"File size: {os.path.getsize(f)} bytes")
@@ -122,8 +122,8 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
             for p in crs_problems:
                 log.warn(f"CRS {crs_info.name} not usable: {p}")
             crs_info = None
-    crs_info, crs_notes = crsread.resolve(crs_info, source_crs, source_crs_origin, hdr.mins, hdr.maxs)
-    for n_ in crs_notes:
+    crs_info, crs_notes = crsread.resolve(crs_info, source_crs, hdr.mins, hdr.maxs)
+    for n_ in crs_notes:  # what happened to the source CRS: log only (3DT-3544)
         log.warn(n_)
     from . import convert
     if crs_info is None and convert.looks_earth_centred(hdr.mins, hdr.maxs) and \
@@ -143,7 +143,6 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
     if crs_info is not None:
         repairs_all += list(crs_info.repairs)
     repairs_all += [f"File CRS not usable: {p}" for p in crs_problems]
-    repairs_all += [n_ for n_ in crs_notes if n_ not in repairs_all]
     timer.start("read, statistics and hull (pass A)")
     # ------------------------------------------------------------------ pass A
     stats_pre = StatsSet(layout, n_total)
@@ -456,15 +455,14 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
         ("target_epsg", RVec("int", [conv.target_epsg])), ("kind", RVec("chr", [conv.kind])),
         ("method", RVec("chr", [conv.method]))])
     timer.stop()
-    steps = RList([RList.named([("step", RVec("chr", [st_["step"]])), ("wall_s", RVec("dbl", [st_["wall_s"]])),
-                                ("busy_cores", RVec("dbl", [st_["busy_cores"]])),
-                                ("peak_rss_mb", RVec("dbl", [st_["peak_rss_mb"]]))]) for st_ in timer.steps])
+    # resources and step timings go to the log only; Galaxy records the tool version (3DT-3544)
+    log.info(f"Standardization {TOOL_VERSION}; resources: {res.cores} cores, {res.memory_mb} MB")
+    for st_ in timer.steps:
+        log.info(f"Step {st_['step']}: {st_['wall_s']:.1f} s, {st_['busy_cores']:.1f} busy cores, "
+                 f"peak {st_['peak_rss_mb']:.0f} MB")
     doc = RList.named([("before_standardization", pre), ("after_standardization", post),
-                       ("tool_version", RVec("chr", [TOOL_VERSION])), ("crs", crs_block),
-                       ("repairs", RVec("chr", repairs_all, asis=True)), ("conversion", conv_block),
-                       ("resources", RList.named([("cores", RVec("int", [res.cores])),
-                                                  ("memory_mb", RVec("int", [res.memory_mb]))])),
-                       ("steps", steps)])
+                       ("crs", crs_block),
+                       ("repairs", RVec("chr", repairs_all, asis=True)), ("conversion", conv_block)])
     with open(metadata_tmp_path, "w", encoding="utf-8") as fh:
         fh.write(dumps_pretty(doc) + "\n")
     os.replace(metadata_tmp_path, metadata_path)

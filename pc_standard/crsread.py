@@ -357,13 +357,13 @@ def read_crs(hdr) -> CrsInfo | None:
     return ud_info  # a user-defined projection that could not be identified, or None
 
 
-def parse_source_crs(value: str, origin: str):
+def parse_source_crs(value: str):
     """--source-crs: an EPSG code ("25832", "EPSG:25832"), a WKT string, or "local".
 
     Returns (CrsInfo | None, is_local).  Raises ValueError for text that is no CRS."""
     pyproj = _pyproj()
     v = (value or "").strip()
-    source = f"source_crs_{origin}"
+    source = "source_crs"
     if v.lower() == "local":
         return None, True
     repairs: list = []
@@ -380,46 +380,31 @@ def parse_source_crs(value: str, origin: str):
     return _finish(source, crs, repairs, v), False
 
 
-def resolve(file_info, source_value, origin, mins, maxs, log=None):
+def resolve(file_info, source_value, mins, maxs):
     """Combine the file CRS with --source-crs.  Returns (CrsInfo | None, notes).
 
-    * a valid file CRS wins over a detected source CRS;
-    * an uploader-confirmed source CRS overrides the file CRS (recorded as override);
-    * a detected source CRS only fills a gap;
-    * a source CRS that fails the plausibility test stops the run (Rejected)."""
+    A source CRS is set by a person (the uploader, or the team from a documented source),
+    so when it is given it always wins over the file CRS (3DT-3544).  It only stops the run
+    on hard reasons (the coordinates cannot be in this CRS); soft reasons (at sea, a wide
+    span) become notes.  The notes go to the log, not into the metadata JSON."""
     from . import plausible
     from .validate import Rejected
 
     notes: list = []
     if not source_value:
         return file_info, notes
-    if origin not in ("detected", "uploader"):
-        raise Rejected(f"--source-crs-origin must be \"detected\" or \"uploader\", not \"{origin}\".")
     try:
-        src, is_local = parse_source_crs(source_value, origin)
+        src, is_local = parse_source_crs(source_value)
     except ValueError as e:
         raise Rejected(f"The source CRS \"{source_value[:60]}\" cannot be used: {e}.") from e
     if src is not None:
-        problems = plausible.check(src.horizontal, mins, maxs)
-        if problems:
-            raise Rejected(f"The {origin} source CRS {src.name} does not fit the data: {problems[0].rstrip('.')}.")
-    if origin == "uploader":
-        if file_info is not None:
-            notes.append(f"The uploader-confirmed source CRS ({'local' if is_local else src.name}) overrides the "
-                         f"file CRS {file_info.name}.")
-        else:
-            notes.append(f"Used the uploader-confirmed source CRS ({'local' if is_local else src.name}).")
-        if src is not None:
-            src.repairs = notes + src.repairs
-        return (None if is_local else src), notes
-    # detected: only fills a gap
+        hard, soft = plausible.classify(src.horizontal, mins, maxs)
+        if hard:
+            raise Rejected(f"The source CRS {src.name} does not fit the data: {hard[0].rstrip('.')}.")
+        notes += [f"Warning about the source CRS {src.name}: {s}" for s in soft]
+    name = "local coordinates" if is_local else src.name
     if file_info is not None:
-        notes.append(f"The detected source CRS ({'local' if is_local else src.name}) was ignored: the file CRS "
-                     f"{file_info.name} is valid.")
-        return file_info, notes
-    if is_local:
-        notes.append("The detected source CRS says the coordinates are local.")
-        return None, notes
-    notes.append(f"Used the detected source CRS {src.name}; the file names no usable CRS.")
-    src.repairs = notes + src.repairs
-    return src, notes
+        notes.append(f"The source CRS ({name}) overrides the file CRS {file_info.name}.")
+    else:
+        notes.append(f"Used the source CRS ({name}); the file names no usable CRS.")
+    return (None if is_local else src), notes

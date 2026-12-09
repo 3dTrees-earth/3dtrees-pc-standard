@@ -1,4 +1,5 @@
-"""Fix 10: metadata blocks crs, repairs, conversion, tool_version, steps; old keys kept."""
+"""Fix 10: metadata blocks crs, repairs, conversion; old keys kept.  tool_version, resources and steps
+are not in the JSON any more; they go to the log (3DT-3544)."""
 import json
 
 import laspy
@@ -17,11 +18,11 @@ def meta(tmp_path, p, *extra):
 def test_blocks_for_a_file_crs(tmp_path):
     d = meta(tmp_path, make_las(tmp_path / "a.las", epsg=25832))
     assert list(d)[:2] == OLD
-    assert d["tool_version"] == "1.3.0"
+    assert not {"tool_version", "resources", "steps"} & set(d)
     assert d["crs"]["source"] == "file_geokeys" and d["crs"]["epsg"] == 25832 and d["crs"]["kind"] == "projected"
     assert d["conversion"] == {}
-    assert {s["step"] for s in d["steps"]} >= {"check input", "write LAS 1.4 (pass B)"}
-    assert all(s["wall_s"] >= 0 and s["peak_rss_mb"] > 0 for s in d["steps"])
+    log = open(tmp_path / "o" / "a.log.jsonl").read()
+    assert "Step check input:" in log and "Step write LAS 1.4 (pass B):" in log and "cores" in log
     for k in ("bbox", "point_count", "crs", "dimensions", "standardized"):
         assert k in d["after_standardization"]
 
@@ -35,8 +36,9 @@ def test_blocks_for_local(tmp_path):
 def test_blocks_for_conversion_and_uploader(tmp_path):
     p = make_las(tmp_path / "a.las", epsg=None, x0=7.85, y0=47.99, extent=0.0003, scale=(1e-7, 1e-7, 0.001),
                  offset=(7, 47, 0))
-    d = meta(tmp_path, p, "--source-crs", "4326", "--source-crs-origin", "uploader")
-    assert d["crs"]["source"] == "source_crs_uploader" and d["crs"]["epsg"] == 32632
+    d = meta(tmp_path, p, "--source-crs", "4326")
+    assert d["crs"]["source"] == "source_crs" and d["crs"]["epsg"] == 32632
+    assert not any("source CRS" in r for r in d["repairs"])  # what happened to it is in the log only
     assert d["conversion"]["target_epsg"] == 32632 and d["conversion"]["kind"] == "geographic"
 
 

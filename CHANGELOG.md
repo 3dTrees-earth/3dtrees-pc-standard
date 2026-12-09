@@ -24,7 +24,7 @@ Rewritten in Python (the 1.2.1 R code stays in `src/`, its image in `Dockerfile.
   - repairs TOWGS84, the "Meter" angle unit and compound CRSs;
   - identifies EPSG codes (3DT-2668, 3DT-1946, 3DT-1297, 3DT-2612).
 - CRS plausibility test: area of use, land, units.
-- `--source-crs` and `--source-crs-origin detected|uploader` (3DT-2611).
+- `--source-crs <EPSG|WKT|local>` (3DT-2611, 3DT-3544). It is set by a person (the uploader, or the team from a documented source), so it always overrides the file's CRS. The run stops only when the coordinates cannot be in that CRS (wrong units, not transformable, outside its area of use); at sea or a wide span only logs a warning. What happened to it is written to the log, not to the metadata JSON.
 - Conversion of geographic, Earth-centred and feet coordinates to UTM, and a stop for Earth-centred coordinates without a CRS (3DT-2288, 3DT-1563).
 - LAS 1.4 writer:
   - PF 6/7/8, one WKT record;
@@ -33,7 +33,7 @@ Rewritten in Python (the 1.2.1 R code stays in `src/`, its image in `Dockerfile.
   - read-back verification (3DT-2840, 3DT-1972).
 - Exact median, q05, q95 and distinct at any point count, per file and per collection (3DT-2438, 3DT-1962).
 - Collection gate on the standardized outputs: PROJ CRS equality, local/georeferenced mix, distant tiles (3DT-2273, 3DT-1737).
-- Metadata `tool_version`, `crs`, `repairs`, `conversion`, `resources` and per-step `steps` (wall time, busy cores, peak RSS).
+- Metadata `crs`, `repairs` and `conversion`. The tool version, resources and per-step timings (wall time, busy cores, peak RSS) go to the log; Galaxy records the version.
 - Resources from `GALAXY_SLOTS`/`GALAXY_MEMORY_MB`, streaming in chunks; memory stays flat with file size.
 
 ### Changed

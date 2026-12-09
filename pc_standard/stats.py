@@ -53,6 +53,26 @@ def scratch_usage() -> tuple[int, int]:
     return _scratch["files"], _scratch["bytes"]
 
 
+class _DiskRun:
+    """A sorted table on scratch disk, read in explicit blocks (no memory map, so the pages
+    read do not stay resident and count against the job's memory)."""
+
+    def __init__(self, path: str):
+        with open(path, "rb") as f:
+            version = np.lib.format.read_magic(f)
+            shape, _, dtype = np.lib.format._read_array_header(f, version)
+            self.offset = f.tell()
+        self.path, self.dtype, self.shape = path, dtype, shape
+        self.f = open(path, "rb")
+
+    def read(self, start: int, stop: int) -> np.ndarray:
+        self.f.seek(self.offset + start * self.dtype.itemsize)
+        return np.fromfile(self.f, dtype=self.dtype, count=stop - start)
+
+    def close(self) -> None:
+        self.f.close()
+
+
 def _scratch_dir() -> str:
     with _scratch_lock:
         if _scratch["dir"] is None:
@@ -185,52 +205,72 @@ class ColumnStats:
         tables on disk plus the one in memory, merged block by block (exact, bounded memory)."""
         if self._merged is not None:
             return self._merged
-        runs = [(np.load(v, mmap_mode="r"), np.load(c, mmap_mode="r")) for v, c in self.disk]
+        disk = [(_DiskRun(v), _DiskRun(c)) for v, c in self.disk]
+        mem = []
         if self.vals.size:
-            runs.append((self.vals, self.cnts))
-        n = int(sum(int(np.asarray(c, dtype=np.int64).sum()) for _, c in runs))
+            mem.append((self.vals, self.cnts))
+        sizes = [v.shape[0] for v, _ in disk] + [v.shape[0] for v, _ in mem]
+        n = 0
+        for _, c in disk:
+            for s0 in range(0, c.shape[0], 8_000_000):
+                n += int(c.read(s0, min(c.shape[0], s0 + 8_000_000)).sum(dtype=np.int64))
+        n += sum(int(c.sum()) for _, c in mem)
+
+        def vals_of(i, a, b):
+            return disk[i][0].read(a, b) if i < len(disk) else mem[i - len(disk)][0][a:b]
+
+        def cnts_of(i, a, b):
+            return disk[i][1].read(a, b) if i < len(disk) else mem[i - len(disk)][1][a:b]
+
+        def last_of(i, a, b):
+            return vals_of(i, b - 1, b)[0]
+
+        k = len(sizes)
         wanted = sorted(self._wanted_ranks(n))
         found: dict[int, object] = {}
         distinct = 0
-        seen = 0  # values counted so far
-        last = None  # last value of the previous block, to join a value split across blocks
-        item = max(16, max(r[0].itemsize for r in runs) + 8) if runs else 16
-        block = max(65_536, _MERGE_BLOCK_BYTES // (item * max(1, len(runs)) * 3))
-        pos = [0] * len(runs)
+        seen = 0
+        item = 24
+        block = max(65_536, _MERGE_BLOCK_BYTES // (item * max(1, k) * 3))
+        pos = [0] * k
         wi = 0
-        while True:
-            active = [i for i, (v, _) in enumerate(runs) if pos[i] < v.shape[0]]
-            if not active:
-                break
-            segs = {i: min(pos[i] + block, runs[i][0].shape[0]) for i in active}
-            # everything up to the smallest block end that is not a run's end is complete
-            bounds = [runs[i][0][segs[i] - 1] for i in active if segs[i] < runs[i][0].shape[0]]
-            bound = min(bounds) if bounds else None
-            vs, cs = [], []
-            for i in active:
-                v = np.asarray(runs[i][0][pos[i]:segs[i]])
-                take = v.shape[0] if bound is None else int(np.searchsorted(v, bound, side="right"))
-                if take:
-                    vs.append(v[:take])
-                    cs.append(np.asarray(runs[i][1][pos[i]:pos[i] + take], dtype=np.int64))
-                    pos[i] += take
-            if not vs:
-                continue
-            dt = np.result_type(*vs)
-            allv = np.concatenate([x.astype(dt, copy=False) for x in vs])
-            allc = np.concatenate(cs)
-            order = np.argsort(allv, kind="stable")
-            allv, allc = allv[order], allc[order]
-            starts = np.flatnonzero(np.concatenate([[True], allv[1:] != allv[:-1]]))
-            uv = allv[starts]
-            uc = np.add.reduceat(allc, starts)
-            distinct += uv.size - (1 if last is not None and uv.size and uv[0] == last else 0)
-            last = uv[-1]
-            cum = seen + np.cumsum(uc)
-            while wi < len(wanted) and wanted[wi] < cum[-1]:
-                found[wanted[wi]] = uv[int(np.searchsorted(cum, wanted[wi] + 1))]
-                wi += 1
-            seen = int(cum[-1])
+        try:
+            while True:
+                active = [i for i in range(k) if pos[i] < sizes[i]]
+                if not active:
+                    break
+                segs = {i: min(pos[i] + block, sizes[i]) for i in active}
+                # everything up to the smallest block end that is not a run's end is complete
+                bounds = [last_of(i, pos[i], segs[i]) for i in active if segs[i] < sizes[i]]
+                bound = min(bounds) if bounds else None
+                vs, cs = [], []
+                for i in active:
+                    v = np.asarray(vals_of(i, pos[i], segs[i]))
+                    take = v.shape[0] if bound is None else int(np.searchsorted(v, bound, side="right"))
+                    if take:
+                        vs.append(v[:take])
+                        cs.append(np.asarray(cnts_of(i, pos[i], pos[i] + take), dtype=np.int64))
+                        pos[i] += take
+                if not vs:
+                    continue
+                dt = np.result_type(*vs)
+                allv = np.concatenate([x.astype(dt, copy=False) for x in vs])
+                allc = np.concatenate(cs)
+                order = np.argsort(allv, kind="stable")
+                allv, allc = allv[order], allc[order]
+                starts = np.flatnonzero(np.concatenate([[True], allv[1:] != allv[:-1]]))
+                uv = allv[starts]
+                uc = np.add.reduceat(allc, starts)
+                distinct += uv.size
+                cum = seen + np.cumsum(uc)
+                while wi < len(wanted) and wanted[wi] < cum[-1]:
+                    found[wanted[wi]] = uv[int(np.searchsorted(cum, wanted[wi] + 1))]
+                    wi += 1
+                seen = int(cum[-1])
+        finally:
+            for v, c in disk:
+                v.close()
+                c.close()
         self._merged = {"n": n, "distinct": distinct, "ranked": found}
         return self._merged
 

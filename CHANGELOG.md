@@ -24,6 +24,9 @@ Rewritten in Python (the 1.2.1 R code stays in `src/`, its image in `Dockerfile.
   1.06 B-point ALS at 8 GB: 3.5 GB peak, 20.5 GB scratch, GPS time with 666 M distinct values exact).
 - A vertical CRS given only in the GeoKeys (VerticalCSType 4096) was dropped; it is now kept as a compound
   CRS (case F5).
+- A CRS named only in the GeoTIFF citation text, without a key pointing to it, or as an
+  "EPSG:nnnn" code, was missed; the whole GeoAsciiParams text is now read last. This also places
+  incomplete user-defined projections whose text names the zone (the 1214 pattern) correctly.
 - GeoKeys that name another CRS than the WKT record were dropped silently; the conflict is now recorded in
   `crs.repairs`, and the WKT is still used unless `--source-crs` says otherwise (cases H1, H2, I3).
 

@@ -179,15 +179,24 @@ def _epsg_names():
 
 
 def _from_citation(gk: GeoKeys):
+    """A CRS named in the GeoTIFF citation: an EPSG CRS name or an "EPSG:nnnn" code.
+
+    The citation keys (3073, 1026, 2049) are read first; some writers store the text in
+    GeoAsciiParams without a key pointing to it, so the whole text is read last."""
     names = _epsg_names()
-    for key in (3073, 1026, 2049):
-        txt = gk.value(key)
+    texts = [gk.value(key) for key in (3073, 1026, 2049)] + [gk.ascii]
+    for txt in texts:
         if not txt:
             continue
-        for part in re.split(r"[|\n]", str(txt)):
+        for part in re.split(r"[|\n\0]", str(txt)):
             part = part.strip()
+            if not part:
+                continue
             if part.lower() in names:
                 return names[part.lower()], part
+            code = re.fullmatch(r"(?i)epsg[: ]?(\d{4,6})", part)
+            if code and int(code.group(1)) in names.values():
+                return int(code.group(1)), part
     return None
 
 

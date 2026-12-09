@@ -16,6 +16,15 @@ Rewritten in Python (the 1.2.1 R code stays in `src/`, its image in `Dockerfile.
   - a geographic CRS over projected coordinates;
   - one-point tiles in collections.
 - `crs_epsg_values` turned into strings when one file had no CRS; it is now integers with `null` for none.
+- Statistics (median, q05, q95, distinct) stopped at 50 million distinct values per attribute, and a file
+  with several such attributes needed far more memory than the grant (60 M points with distinct X, Y, Z
+  and GPS time: 13.6 GB at an 8 GB grant). Statistics are now exact at any size: past a limit set from
+  the memory grant, the sorted counting tables move to scratch disk (`TMPDIR`) and are merged in bounded
+  blocks at the end (same file: 3.6 GB peak, 5.3 GB scratch, removed afterwards).
+- A vertical CRS given only in the GeoKeys (VerticalCSType 4096) was dropped; it is now kept as a compound
+  CRS (case F5).
+- GeoKeys that name another CRS than the WKT record were dropped silently; the conflict is now recorded in
+  `crs.repairs`, and the WKT is still used unless `--source-crs` says otherwise (cases H1, H2, I3).
 
 ### Added
 - Input rejection with one clear sentence and no output (3DT-2048, 3DT-2585).

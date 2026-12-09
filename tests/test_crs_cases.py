@@ -77,7 +77,6 @@ def test_syssifoss_3axis_wkt_is_identified(tmp_path):  # E: 3-axis PROJCS, no Ge
     assert any("Identified the CRS as EPSG:25832" in r for r in meta["repairs"])
 
 
-@pytest.mark.xfail(strict=True, reason="gap: the vertical GeoKey 4096=7837 is dropped, output is 25832 only")
 def test_f5_geokeys_keep_vertical_crs(tmp_path):
     laz, _ = _run("F5", tmp_path)
     crs = _crs_records(laz)[0].parse_crs()
@@ -85,7 +84,6 @@ def test_f5_geokeys_keep_vertical_crs(tmp_path):
 
 
 @pytest.mark.parametrize("case", ["H1", "H2", "I3"])
-@pytest.mark.xfail(strict=True, reason="gap: GeoKeys that disagree with the WKT are dropped without a note")
 def test_conflicting_geokeys_are_reported(case, tmp_path):
     _, meta = _run(case, tmp_path)
     assert any("GeoKey" in r and "Dropped the VLR" not in r for r in meta["repairs"])

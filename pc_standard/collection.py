@@ -401,8 +401,8 @@ def run_collection(f: str, output_folder: str, approx_lon, approx_lat, res: Reso
                 maxs_.append(c_.mx)
         num = cs.kind in ("int", "dbl")
         med = None
-        if num and not cs.spilled and cs.vals.size:
-            n_ = int(cs.cnts.sum())
+        n_ = cs.total() if num else 0
+        if n_:
             half = (n_ + 1) // 2
             med = float(cs._value_at(half - 1)) if n_ % 2 else \
                 (float(cs._value_at(half - 1)) + float(cs._value_at(half))) / 2
@@ -414,7 +414,7 @@ def run_collection(f: str, output_folder: str, approx_lon, approx_lat, res: Reso
                                    ("median", RVec("dbl", [med])),
                                    ("q05", RVec("dbl", [cs.quantile7(0.05) if num else None])),
                                    ("q95", RVec("dbl", [cs.quantile7(0.95) if num else None])),
-                                   ("distinct", RVec("int", [None if cs.spilled else int(cs.vals.size)])),
+                                   ("distinct", RVec("int", [cs.distinct()])),
                                    ("statistics_method", RVec("chr", [cs.method()]))]))
 
     # JSON
@@ -464,6 +464,11 @@ def run_collection(f: str, output_folder: str, approx_lon, approx_lat, res: Reso
     ])
     if log is not None:
         log.info(f"Standardization collection check; resources: {res.cores} cores, {res.memory_mb} MB")
+        from .stats import scratch_usage
+
+        files, size = scratch_usage()
+        if files:
+            log.info(f"Exact statistics used {size / 1048576:.0f} MB of scratch disk ({files // 2} sorted tables).")
     doc = RList.named([("collection", collection),
                        ("files", RList(files_json, [fi["f_name"] for fi in files_info]))])
     with open(os.path.join(output_folder, "collection_summary.json"), "w", encoding="utf-8") as fh:

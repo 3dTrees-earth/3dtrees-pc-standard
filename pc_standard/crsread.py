@@ -307,6 +307,58 @@ def _finish(source, crs, repairs, raw, centre=None) -> CrsInfo:
     return CrsInfo(source, crs, horizontal, epsg, repairs, raw)
 
 
+def _vertical_code(gk) -> int | None:
+    v = gk.value(4096) if gk is not None else None
+    return int(v) if v not in (None, 0, 32767) else None
+
+
+def _with_vertical(horizontal, gk, repairs: list):
+    """Horizontal CRS plus the vertical CRS of GeoKey 4096 (VerticalCSType), when there is one."""
+    pyproj = _pyproj()
+    code = _vertical_code(gk)
+    if code is None or horizontal.is_compound:
+        return horizontal
+    try:
+        vertical = pyproj.CRS.from_epsg(code)
+    except Exception:  # noqa: BLE001
+        repairs.append(f"The vertical GeoKey names EPSG:{code}, which is not a known CRS; it was left out.")
+        return horizontal
+    if not vertical.is_vertical:
+        repairs.append(f"The vertical GeoKey names EPSG:{code}, which is not a vertical CRS; it was left out.")
+        return horizontal
+    from pyproj.crs import CompoundCRS
+
+    return CompoundCRS(name=f"{horizontal.name} + {vertical.name}", components=[horizontal, vertical])
+
+
+def _note_geokey_conflict(hdr, info: "CrsInfo") -> None:
+    """Record GeoKeys that name another CRS than the WKT record, which 1.3.0 uses."""
+    gk = read_geokeys(hdr)
+    if gk is None:
+        return
+    pcs = gk.value(3072)
+    keys_h = int(pcs) if pcs not in (None, 0, 32767) else None
+    if keys_h is None and gk.value(1024) in (2, 3) and gk.value(2048) not in (None, 0, 32767):
+        keys_h = int(gk.value(2048))
+    keys_v = _vertical_code(gk)
+    wkt_v = None
+    if info.crs.is_compound and len(info.crs.sub_crs_list) > 1:
+        try:
+            wkt_v = info.crs.sub_crs_list[1].to_epsg(min_confidence=MIN_CONFIDENCE)
+        except Exception:  # noqa: BLE001
+            wkt_v = None
+    parts = []
+    if keys_h is not None and info.epsg is not None and keys_h != info.epsg:
+        parts.append(f"EPSG:{keys_h} where the WKT has EPSG:{info.epsg}")
+    if keys_v is not None and wkt_v is not None and keys_v != wkt_v:
+        parts.append(f"the height EPSG:{keys_v} where the WKT has EPSG:{wkt_v}")
+    elif keys_v is not None and wkt_v is None and not info.crs.is_compound:
+        parts.append(f"the height EPSG:{keys_v} where the WKT names no height system")
+    if parts:
+        info.repairs.append("The GeoKeys name " + " and ".join(parts) + "; used the WKT record. "
+                            "Give --source-crs if the GeoKeys are right.")
+
+
 def read_crs(hdr) -> CrsInfo | None:
     """The CRS of a LAS header, or None when the file names no usable CRS."""
     pyproj = _pyproj()
@@ -319,7 +371,9 @@ def read_crs(hdr) -> CrsInfo | None:
             repairs.append("The WKT record was used although the global-encoding WKT bit is not set.")
         crs = _parse_wkt(w, repairs)
         if crs is not None:
-            return _finish("file_wkt", crs, repairs, w, centre=centre)
+            info = _finish("file_wkt", crs, repairs, w, centre=centre)
+            _note_geokey_conflict(hdr, info)
+            return info
     gk = read_geokeys(hdr)
     if gk is None:
         return None
@@ -336,7 +390,8 @@ def read_crs(hdr) -> CrsInfo | None:
         code = int(gk.value(2048))
     if code is not None:
         try:
-            return _finish("file_geokeys", pyproj.CRS.from_epsg(code), repairs, f"EPSG:{code}", centre=centre)
+            crs = _with_vertical(pyproj.CRS.from_epsg(code), gk, repairs)
+            return _finish("file_geokeys", crs, repairs, f"EPSG:{code}", centre=centre)
         except Exception:  # noqa: BLE001
             pass
     # 3) user-defined GeoKeys

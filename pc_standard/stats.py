@@ -13,7 +13,12 @@ R semantics reproduced:
 """
 from __future__ import annotations
 
+import atexit
 import math
+import os
+import shutil
+import tempfile
+import threading
 
 import numpy as np
 
@@ -21,14 +26,48 @@ from .lasio import INT_NA
 from .rjson import RList, RVec
 
 EXACT_SUMMARY_LIMIT = 10_000_000  # 1.2.1 only
-DISTINCT_CAP = 50_000_000  # distinct values per attribute kept in the counting table
+# Distinct values one column keeps in memory before its sorted counting table goes to
+# scratch disk. Statistics stay exact at any size: the tables on disk are merged in
+# bounded blocks at the end. configure() sets it from the memory grant.
+MEMORY_DISTINCT = 12_000_000
+_MERGE_BLOCK_BYTES = 256 * 1024 * 1024
+_scratch = {"dir": None, "files": 0, "bytes": 0}
+_scratch_lock = threading.Lock()
+
+
+def configure(memory_mb: int, scratch_dir: str | None = None) -> None:
+    """Size the in-memory counting tables from the memory grant (about 30 % of it).
+
+    A table entry costs 16 bytes, and compacting a table briefly needs about three
+    times that; up to eight columns are large at once (X, Y, Z, GPS time, ...)."""
+    global MEMORY_DISTINCT, _MERGE_BLOCK_BYTES
+    budget = int(memory_mb) * 1024 * 1024 * 0.30
+    MEMORY_DISTINCT = max(1_000_000, int(budget / (16 * 3 * 8)))
+    _MERGE_BLOCK_BYTES = max(32 * 1024 * 1024, int(budget / 4))
+    if scratch_dir:
+        _scratch["base"] = scratch_dir
+
+
+def scratch_usage() -> tuple[int, int]:
+    """(files, bytes) the counting tables wrote to scratch disk in this run."""
+    return _scratch["files"], _scratch["bytes"]
+
+
+def _scratch_dir() -> str:
+    with _scratch_lock:
+        if _scratch["dir"] is None:
+            d = tempfile.mkdtemp(prefix="pc_standard_stats_", dir=_scratch.get("base"))
+            _scratch["dir"] = d
+            atexit.register(shutil.rmtree, d, True)
+        return _scratch["dir"]
 _I32_MAX = 2147483647
 _I32_MIN = -2147483647  # R_INT_MIN; -2^31 is NA
 
 
 class ColumnStats:
     __slots__ = ("name", "kind", "count", "nulls", "mn", "mx", "isum", "lsum", "lsumsq",
-                 "keep", "parts", "known_total", "_vals", "_cnts", "spilled", "runs", "run_size")
+                 "keep", "parts", "known_total", "_vals", "_cnts", "spilled", "runs", "run_size",
+                 "disk", "_merged")
 
     def __init__(self, name: str, kind: str, known_total: int):
         self.name = name
@@ -48,27 +87,45 @@ class ColumnStats:
         self.spilled = False
         self.runs: list = []  # sorted (values, counts) runs, merged lazily
         self.run_size = 0
+        self.disk: list[tuple[str, str]] = []  # sorted (values, counts) tables on scratch disk
+        self._merged: dict | None = None  # distinct and ranked values from a disk merge
 
     # -- exact counting of the stored values (merged across chunks and files) -------------
     def _count(self, v: np.ndarray) -> None:
-        if self.spilled or v.size == 0:
+        if v.size == 0:
             return
         u, c = np.unique(v, return_counts=True)
         self._add_run(u, c.astype(np.int64))
 
     def _add_run(self, u, c) -> None:
+        self._merged = None
         self.runs.append((u, c))
         self.run_size += u.size
-        if self.run_size > DISTINCT_CAP:
+        if self.run_size > MEMORY_DISTINCT:
             self._compact()
-            if self._vals.size > DISTINCT_CAP:
-                self.spilled = True
-                self._vals = np.empty(0)
-                self._cnts = np.empty(0, dtype=np.int64)
-                self.runs = []
-                self.run_size = 0
+            if self._vals.size > MEMORY_DISTINCT:
+                self._to_disk()
         elif len(self.runs) >= 16:
             self._compact()
+
+    def _to_disk(self) -> None:
+        """Move the compacted counting table to scratch disk as one sorted run."""
+        d = _scratch_dir()
+        with _scratch_lock:
+            k = _scratch["files"]
+            _scratch["files"] += 2
+        base = os.path.join(d, f"{k:06d}")
+        cnts = self._cnts
+        if cnts.size and int(cnts.max()) < 2**32:
+            cnts = cnts.astype(np.uint32)
+        np.save(base + "_v.npy", self._vals)
+        np.save(base + "_c.npy", cnts)
+        with _scratch_lock:
+            _scratch["bytes"] += self._vals.nbytes + cnts.nbytes
+        self.disk.append((base + "_v.npy", base + "_c.npy"))
+        self._vals = np.empty(0)
+        self._cnts = np.empty(0, dtype=np.int64)
+        self.run_size = 0
 
     def _compact(self) -> None:
         if not self.runs:
@@ -99,19 +156,94 @@ class ColumnStats:
 
     def merge_from(self, other: "ColumnStats") -> None:
         """Add the counting table of another file (collection statistics)."""
-        if other.spilled:
-            self.spilled = True
-        elif not self.spilled and other.vals.size:
+        self._merged = None
+        self.disk.extend(other.disk)
+        if other.vals.size:
             self._add_run(other.vals, other.cnts)
 
+    def total(self) -> int:
+        """Number of counted (non-missing) values."""
+        if self.disk:
+            return self._merge()["n"]
+        return int(self.cnts.sum())
+
+    def distinct(self) -> int:
+        if self.disk:
+            return self._merge()["distinct"]
+        return int(self.vals.size)
+
+    def _wanted_ranks(self, n: int) -> set[int]:
+        half = (n + 1) // 2
+        ranks = {half - 1, half} if n > 1 else {0}
+        for p in (0.05, 0.95):
+            h = (n - 1) * p
+            ranks |= {math.floor(h), math.ceil(h)}
+        return {r for r in ranks if 0 <= r < n}
+
+    def _merge(self) -> dict:
+        """Distinct count and the values at the median and quantile ranks, from the sorted
+        tables on disk plus the one in memory, merged block by block (exact, bounded memory)."""
+        if self._merged is not None:
+            return self._merged
+        runs = [(np.load(v, mmap_mode="r"), np.load(c, mmap_mode="r")) for v, c in self.disk]
+        if self.vals.size:
+            runs.append((self.vals, self.cnts))
+        n = int(sum(int(np.asarray(c, dtype=np.int64).sum()) for _, c in runs))
+        wanted = sorted(self._wanted_ranks(n))
+        found: dict[int, object] = {}
+        distinct = 0
+        seen = 0  # values counted so far
+        last = None  # last value of the previous block, to join a value split across blocks
+        item = max(16, max(r[0].itemsize for r in runs) + 8) if runs else 16
+        block = max(65_536, _MERGE_BLOCK_BYTES // (item * max(1, len(runs)) * 3))
+        pos = [0] * len(runs)
+        wi = 0
+        while True:
+            active = [i for i, (v, _) in enumerate(runs) if pos[i] < v.shape[0]]
+            if not active:
+                break
+            segs = {i: min(pos[i] + block, runs[i][0].shape[0]) for i in active}
+            # everything up to the smallest block end that is not a run's end is complete
+            bounds = [runs[i][0][segs[i] - 1] for i in active if segs[i] < runs[i][0].shape[0]]
+            bound = min(bounds) if bounds else None
+            vs, cs = [], []
+            for i in active:
+                v = np.asarray(runs[i][0][pos[i]:segs[i]])
+                take = v.shape[0] if bound is None else int(np.searchsorted(v, bound, side="right"))
+                if take:
+                    vs.append(v[:take])
+                    cs.append(np.asarray(runs[i][1][pos[i]:pos[i] + take], dtype=np.int64))
+                    pos[i] += take
+            if not vs:
+                continue
+            dt = np.result_type(*vs)
+            allv = np.concatenate([x.astype(dt, copy=False) for x in vs])
+            allc = np.concatenate(cs)
+            order = np.argsort(allv, kind="stable")
+            allv, allc = allv[order], allc[order]
+            starts = np.flatnonzero(np.concatenate([[True], allv[1:] != allv[:-1]]))
+            uv = allv[starts]
+            uc = np.add.reduceat(allc, starts)
+            distinct += uv.size - (1 if last is not None and uv.size and uv[0] == last else 0)
+            last = uv[-1]
+            cum = seen + np.cumsum(uc)
+            while wi < len(wanted) and wanted[wi] < cum[-1]:
+                found[wanted[wi]] = uv[int(np.searchsorted(cum, wanted[wi] + 1))]
+                wi += 1
+            seen = int(cum[-1])
+        self._merged = {"n": n, "distinct": distinct, "ranked": found}
+        return self._merged
+
     def _value_at(self, rank: int):
+        if self.disk:
+            return self._merge()["ranked"][rank]
         cum = np.cumsum(self.cnts)
         return self.vals[int(np.searchsorted(cum, rank + 1))]
 
     def quantile7(self, p: float):
         """R quantile(type = 7) from the counting table."""
-        n = int(self.cnts.sum())
-        if n == 0 or self.spilled:
+        n = self.total()
+        if n == 0:
             return None
         h = (n - 1) * p
         lo = math.floor(h)
@@ -171,8 +303,7 @@ class ColumnStats:
         cnt = self.count
         nulls = self.nulls
         non_na = cnt - nulls
-        exact = not self.spilled
-        distinct = int(self.vals.size) if exact else None
+        distinct = self.distinct()
         is_num = self.kind in ("int", "dbl")
         has_num = is_num and non_na > 0
         res = {"count": ("int", cnt), "nulls": ("int", nulls), "distinct": ("int", distinct)}
@@ -199,8 +330,8 @@ class ColumnStats:
         sosv = float(self.lsumsq)
         av = sov_d / non_na
         med = ("dbl", None)
-        if exact and self.vals.size:
-            n_ = int(self.cnts.sum())
+        n_ = self.total()
+        if n_:
             half = (n_ + 1) // 2
             if n_ % 2 == 1:
                 v_ = self._value_at(half - 1)
@@ -228,9 +359,9 @@ class ColumnStats:
         return RList(items, ["name"] + keys + ["q05", "q95", "statistics_method"])
 
     def method(self) -> str:
-        if self.spilled:
-            return (f"exact count/min/max/mean/sd; more than {DISTINCT_CAP} distinct values, so median, "
-                    f"q05, q95 and distinct were not computed")
+        if self.disk:
+            return ("exact: counting table of the stored values, kept on scratch disk and merged in "
+                    "blocks; median as R median(), q05/q95 as R quantile(type = 7)")
         return ("exact: counting table of the stored values merged over all chunks; median as R median(), "
                 "q05/q95 as R quantile(type = 7)")
 

@@ -457,6 +457,11 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
     timer.stop()
     # resources and step timings go to the log only; Galaxy records the tool version (3DT-3544)
     log.info(f"Standardization {TOOL_VERSION}; resources: {res.cores} cores, {res.memory_mb} MB")
+    from .stats import scratch_usage
+
+    files, size = scratch_usage()
+    if files:
+        log.info(f"Exact statistics used {size / 1048576:.0f} MB of scratch disk ({files // 2} sorted tables).")
     for st_ in timer.steps:
         log.info(f"Step {st_['step']}: {st_['wall_s']:.1f} s, {st_['busy_cores']:.1f} busy cores, "
                  f"peak {st_['peak_rss_mb']:.0f} MB")

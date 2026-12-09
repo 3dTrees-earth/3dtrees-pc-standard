@@ -90,6 +90,9 @@ def main(argv=None) -> int:
             _stop("Use either --approx-location or --approx-lon/--approx-lat, not both.")
         args.approx_lon, args.approx_lat = loc
     validate_pair(args.approx_lon, args.approx_lat)
+    from . import stats as _stats
+
+    _stats.configure(res.memory_mb)
 
     from .rlog import RLogger
     from .single import RError

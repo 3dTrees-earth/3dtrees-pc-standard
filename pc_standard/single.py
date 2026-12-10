@@ -296,7 +296,10 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
 
     conv = None
     if crs_info is not None and is_transformable:
-        conv = convert.plan(crs_info.horizontal, (xr[0], yr[0], zr[0]), (xr[1], yr[1], zr[1]))
+        full_crs = crs_info.crs
+        vertical = (next((s for s in full_crs.sub_crs_list if s.is_vertical), None)
+                    if full_crs is not None and full_crs.is_compound else None)
+        conv = convert.plan(crs_info.horizontal, (xr[0], yr[0], zr[0]), (xr[1], yr[1], zr[1]), vertical)
         if conv is not None:
             log.warn(conv.method)
             tgt = conv.target

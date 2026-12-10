@@ -62,5 +62,7 @@ def test_odd_scales_are_read(mk, tmp_path, scale):
     else:
         p = mk(scale=(scale, scale, scale))
     out = tmp_path / "o"
-    assert run_tool(p, out) == 0
+    # Degree values without a CRS stop and ask since H4, so the 1e-8 case names its CRS.
+    extra = ("--source-crs", "4326") if scale == 1e-8 else ()
+    assert run_tool(p, out, *extra) == 0
     assert any(f.endswith(".laz") for f in os.listdir(out))

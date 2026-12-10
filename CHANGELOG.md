@@ -19,6 +19,9 @@ Rewritten in Python (the 1.2.1 R code stays in `src/`, its image in `Dockerfile.
   file CRS as "at sea"; the land test now allows 0.05 degrees, the same as the upload check.
 - The collection step dropped a CRS the single-file step had accepted or been given with
   `--source-crs`; files written by 1.3.0 now only lose their CRS on hard reasons.
+- Longitude/latitude values without a CRS (in range, under a degree across, scale 1e-5 or finer)
+  were written as metres in a LOCAL_CS; the run now stops and asks for `--source-crs EPSG:4326`
+  or `local`, like Earth-centred coordinates do.
 - A plain LAS file that kept a LASzip record from an earlier decompression was read as LAZ and
   rejected; the record now counts only when the file is too small to hold the points uncompressed.
 - Two extra-bytes fields with one name produced an output that laspy and PDAL cannot read; the

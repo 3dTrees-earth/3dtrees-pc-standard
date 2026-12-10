@@ -59,6 +59,14 @@ def looks_earth_centred(mins, maxs) -> bool:
     return abs(r - EARTH_R) < 100000.0
 
 
+def looks_like_degrees(mins, maxs, scale) -> bool:
+    """Longitude/latitude without a CRS: in range, under a degree across, stored at a degree-sized
+    scale (metre data at 1e-5 would be 10 µm). Brunei pattern, tropics handoff H4."""
+    (x0, y0, _), (x1, y1, _) = mins, maxs
+    return (-180 <= x0 <= x1 <= 180 and -90 <= y0 <= y1 <= 90
+            and x1 - x0 < 1 and y1 - y0 < 1 and max(scale[0], scale[1]) <= 1e-5)
+
+
 def _utm_zone(lon, lat):
     zone = int(math.floor((lon + 180.0) / 6.0)) % 60 + 1
     return zone, lat >= 0

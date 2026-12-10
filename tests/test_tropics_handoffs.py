@@ -40,3 +40,25 @@ def test_h1_the_collection_step_keeps_a_source_crs_given_to_the_single_file_step
     assert run_tool(single, coll, method="collection") == 0
     summary = json.load(open(coll / "collection_summary.json"))["collection"]
     assert summary["crs_epsg_values"] == 32621
+
+
+def _degrees(tmp_path):
+    # Brunei pattern: lon/lat in degrees at scale 1e-8, no CRS record.
+    return make_las(tmp_path / "in.las", x0=114.520, y0=4.654, z0=20.0, extent=0.004,
+                    scale=(1e-8, 1e-8, 1e-4), offset=(114.5, 4.7, 0.0), epsg=None)
+
+
+def test_h4_degrees_without_a_crs_stop_and_ask(tmp_path):
+    assert run_tool(_degrees(tmp_path), tmp_path / "o") != 0
+
+
+def test_h4_degrees_with_epsg_4326_are_converted_to_utm(tmp_path):
+    out = tmp_path / "o"
+    assert run_tool(_degrees(tmp_path), out, "--source-crs", "4326") == 0
+    assert _crs(out)["epsg"] == 32650
+
+
+def test_h4_local_keeps_degree_values_as_they_are(tmp_path):
+    out = tmp_path / "o"
+    assert run_tool(_degrees(tmp_path), out, "--source-crs", "local") == 0
+    assert _crs(out)["epsg"] is None

@@ -130,6 +130,9 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
             not (source_crs and source_crs.strip().lower() == "local"):
         raise Rejected("The coordinates look Earth-centred (ECEF) but nothing names their CRS; give it with "
                        "--source-crs, for example EPSG:4978.")
+    if crs_info is None and convert.looks_like_degrees(hdr.mins, hdr.maxs, hdr.scale) and not source_crs:
+        raise Rejected("The coordinates look like longitude and latitude in degrees but nothing names their "
+                       "CRS; give it with --source-crs, for example EPSG:4326, or 'local' to keep them as they are.")
     if crs_info is not None:
         full = crs_info.to_sf_crs()
         crs_in = geo.Crs(full.input, full.wkt, full.epsg, crs_info.horizontal)

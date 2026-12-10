@@ -22,6 +22,8 @@ Rewritten in Python (the 1.2.1 R code stays in `src/`, its image in `Dockerfile.
 - Longitude/latitude values without a CRS (in range, under a degree across, scale 1e-5 or finer)
   were written as metres in a LOCAL_CS; the run now stops and asks for `--source-crs EPSG:4326`
   or `local`, like Earth-centred coordinates do.
+- The collection step counted identical or nested tiles as "no overlap" (`shapely.overlaps` is False
+  for them); it now uses `intersects`, and a tile chosen twice under two names gets a gate warning.
 - A plain LAS file that kept a LASzip record from an earlier decompression was read as LAZ and
   rejected; the record now counts only when the file is too small to hold the points uncompressed.
 - Two extra-bytes fields with one name produced an output that laspy and PDAL cannot read; the

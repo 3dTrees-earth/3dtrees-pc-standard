@@ -296,6 +296,14 @@ def run_collection(f: str, output_folder: str, approx_lon, approx_lat, res: Reso
             if d_ > 100.0:
                 far.append(names_[i_])
                 gate_warnings.append(f"{names_[i_]} is {d_:.0f} m from every other tile.")
+    # The same tile twice (under two names): same point count and the same hull.
+    seen_tiles: dict = {}
+    for fi in files_info:
+        key = (fi["n_points"], np.round(np.asarray(fi["hull"], dtype=float), 3).tobytes())
+        if key in seen_tiles:
+            gate_warnings.append(f"{fi['f_name']} looks identical to {seen_tiles[key]} (same points and outline).")
+        else:
+            seen_tiles[key] = fi["f_name"]
     if homogeneous_crs:
         c0 = crs_list[0]
         if geo.is_longlat(c0):
@@ -305,7 +313,9 @@ def run_collection(f: str, output_folder: str, approx_lon, approx_lat, res: Reso
             buf_m1 = [shapely.buffer(p, -1.0, quad_segs=30) for p in polys]
             buf_100 = [shapely.buffer(p, 100.0, quad_segs=30) for p in polys]
         k = len(polys)
-        any_overlap = any(shapely.overlaps(buf_m1[a], polys[b]) for a in range(k) for b in range(k) if a != b)
+        # intersects, not overlaps: overlaps() is False for identical or nested hulls, so a tile
+        # chosen twice counted as "no overlap" (multi-file mikro set, 10 Dec 2026).
+        any_overlap = any(shapely.intersects(buf_m1[a], polys[b]) for a in range(k) for b in range(k) if a != b)
         all_disjoint = all(a == b or shapely.disjoint(buf_100[a], polys[b]) for a in range(k) for b in range(k))
     else:
         any_overlap = None

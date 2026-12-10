@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.1 (2026-12-10)
+
+### Fixed
+- The image no longer sets an ENTRYPOINT, so Galaxy can run its job script in it (1.3.0 answered every Galaxy job with the usage text). Run the tool with `python -m pc_standard`.
+
 ## 1.3.0 (2026-12-10)
 
 Rewritten in Python (the 1.2.1 R code stays in `src/`, its image in `Dockerfile.r-1.2.1`).

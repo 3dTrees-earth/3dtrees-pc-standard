@@ -315,11 +315,15 @@ def _land_shape(name: str, i: int):
     return g
 
 
-def point_on_land(lon: float, lat: float, name: str) -> bool:
-    """length(st_within(point, land)) > 0, tested in lon/lat (planar)."""
+def point_on_land(lon: float, lat: float, name: str, buffer_deg: float = 0.0) -> bool:
+    """The point lies on land, or within buffer_deg of it (planar, in lon/lat)."""
     import shapely
 
     boxes = _land_index(name)
-    cand = np.nonzero((boxes[:, 0] <= lon) & (lon <= boxes[:, 2]) & (boxes[:, 1] <= lat) & (lat <= boxes[:, 3]))[0]
+    b = buffer_deg
+    cand = np.nonzero((boxes[:, 0] - b <= lon) & (lon <= boxes[:, 2] + b)
+                      & (boxes[:, 1] - b <= lat) & (lat <= boxes[:, 3] + b))[0]
     p = shapely.points(lon, lat)
-    return any(shapely.within(p, _land_shape(name, int(i))) for i in cand)
+    if b <= 0:
+        return any(shapely.within(p, _land_shape(name, int(i))) for i in cand)
+    return any(shapely.dwithin(p, _land_shape(name, int(i)), b) for i in cand)

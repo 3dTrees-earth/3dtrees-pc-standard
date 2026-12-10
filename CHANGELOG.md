@@ -15,6 +15,10 @@ Rewritten in Python (the 1.2.1 R code stays in `src/`, its image in `Dockerfile.
   - scale factors outside {1, 0.5, 0.25}·10⁻ᵏ;
   - a geographic CRS over projected coordinates;
   - one-point tiles in collections.
+- A coastal plot just beyond the Natural Earth coastline (mangroves, tidal flats) lost its valid
+  file CRS as "at sea"; the land test now allows 0.05 degrees, the same as the upload check.
+- The collection step dropped a CRS the single-file step had accepted or been given with
+  `--source-crs`; files written by 1.3.0 now only lose their CRS on hard reasons.
 - A plain LAS file that kept a LASzip record from an earlier decompression was read as LAZ and
   rejected; the record now counts only when the file is too small to hold the points uncompressed.
 - Two extra-bytes fields with one name produced an output that laspy and PDAL cannot read; the

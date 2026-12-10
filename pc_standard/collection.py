@@ -17,6 +17,12 @@ from .stats import StatsSet
 R_CLASS = {"dbl": "numeric", "int": "integer", "lgl": "logical"}
 
 
+
+def _is_std130_output(hdr) -> bool:
+    """The tile was written by standardization 1.3.x (its CRS was checked or given then)."""
+    return (hdr.generating_software or "").startswith("3Dtrees pc-standard 1.3")
+
+
 def list_las_files(folder: str) -> list[str]:
     """list.files(f, pattern = "\\.la[sz]$", full.names = TRUE, ignore.case = TRUE)."""
     if not os.path.isdir(folder):
@@ -165,7 +171,11 @@ def run_collection(f: str, output_folder: str, approx_lon, approx_lat, res: Reso
         _ci = crsread.read_crs(hdr)
         if _ci is not None:
             from . import plausible
-            if plausible.check(_ci.horizontal, hdr.mins, hdr.maxs):
+            # A 1.3.0 single-file output already passed this test, or carries the CRS a person
+            # gave with --source-crs, which the collection step may not receive (Galaxy
+            # wrapper). Only hard reasons (the data cannot be in this CRS) drop it here.
+            hard, soft = plausible.classify(_ci.horizontal, hdr.mins, hdr.maxs)
+            if hard or (soft and not _is_std130_output(hdr)):
                 _ci = None
         _ci, _notes = crsread.resolve(_ci, source_crs, hdr.mins, hdr.maxs)
         for n_ in _notes:  # log only (3DT-3544)

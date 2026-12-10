@@ -7,8 +7,9 @@ A CRS is usable when all of these hold for the header bounds:
    coordinates transform to valid longitudes/latitudes.
 2. area of use: the centre and the four corners, transformed to WGS 84, lie inside
    the CRS's area of use widened by 2 degrees (skipped when the CRS has none).
-3. land: the centre or one of the corners lies on land (Natural Earth 10 m land,
-   then minor islands).  This replaces 1.2.1's land check, which never failed.
+3. land: the centre or one of the corners lies on land or within LAND_BUFFER_DEG of it
+   (Natural Earth 10 m land, then minor islands), the same buffer as the upload check.
+   This replaces 1.2.1's land check, which never failed.
 
 A failing CRS is treated as "no usable CRS"; the reasons are returned as sentences.
 
@@ -25,6 +26,9 @@ import numpy as np
 from . import geo
 
 MARGIN_DEG = 2.0
+# About 5.5 km: Natural Earth 10 m misses mangroves and tidal flats (Suriname SU5 lies 0-2 km
+# beyond it). Same value as the upload check (3dtrees-api las_preflight).
+LAND_BUFFER_DEG = 0.05
 
 
 def _ll_points(crs, mins, maxs):
@@ -88,8 +92,11 @@ def classify(crs, mins, maxs) -> tuple[list[str], list[str]]:
         if not np.all(inside):
             problems.append(f"The data (centre {lon[0]:.4f}, {lat[0]:.4f}) lie outside the area of use of "
                             f"{crs.name} ({aou.name.split(':')[0].rstrip('.')}).")
-    on_land = any(geo.point_on_land(float(a), float(b), "ne_10m_land.shp") for a, b in zip(lon, lat)) or \
-        any(geo.point_on_land(float(a), float(b), "ne_10m_minor_islands.shp") for a, b in zip(lon, lat))
+    on_land = any(geo.point_on_land(float(a), float(b), "ne_10m_land.shp", LAND_BUFFER_DEG)
+                  for a, b in zip(lon, lat)) or \
+        any(geo.point_on_land(float(a), float(b), "ne_10m_minor_islands.shp", LAND_BUFFER_DEG)
+            for a, b in zip(lon, lat))
     if not on_land:
         soft.append(f"Neither the centre ({lon[0]:.4f}, {lat[0]:.4f}) nor a corner of the data lies on land.")
     return problems, soft
+

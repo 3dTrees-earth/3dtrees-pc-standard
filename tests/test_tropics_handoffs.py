@@ -1,5 +1,6 @@
 """Tropics georeferencing handoffs (std13/report.md, 10 Dec 2026)."""
 import glob
+import struct
 import json
 
 from pyproj import CRS
@@ -62,3 +63,23 @@ def test_h4_local_keeps_degree_values_as_they_are(tmp_path):
     out = tmp_path / "o"
     assert run_tool(_degrees(tmp_path), out, "--source-crs", "local") == 0
     assert _crs(out)["epsg"] is None
+
+
+def _zeroed_bounds(tmp_path):
+    # Dataset 3374 pattern: local metres at a fine scale, header bounds written as zeros.
+    p = make_las(tmp_path / "in.las", x0=-1062.0, y0=11.0, extent=30.0,
+                 scale=(4e-8, 2.5e-7, 1.7e-8), offset=(-1000.0, -100.0, 0.0), z0=0.0, epsg=None)
+    with open(p, "r+b") as f:
+        f.seek(179)
+        f.write(struct.pack("<6d", 0, 0, 0, 0, 0, 0))
+    return p
+
+
+def test_zeroed_header_bounds_are_not_taken_for_degrees(tmp_path):
+    out = tmp_path / "o"
+    assert run_tool(_zeroed_bounds(tmp_path), out) == 0
+    assert _crs(out)["source"] == "local"
+
+
+def test_a_source_crs_the_points_cannot_be_in_stops_instead_of_turning_local(tmp_path):
+    assert run_tool(_zeroed_bounds(tmp_path), tmp_path / "o", "--source-crs", "4326") != 0

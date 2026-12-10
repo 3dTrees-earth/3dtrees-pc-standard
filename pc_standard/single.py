@@ -253,6 +253,11 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
             convex_hull_wgs84 = np.column_stack([lon, lat])
             if np.any((lon >= 180) | (lon <= -180) | (lat >= 90) | (lat <= -90)) or not np.all(np.isfinite(convex_hull_wgs84)):
                 log.warn("Implausible bbox detected.")
+                if crs_info.source.startswith("source_crs"):
+                    # A given CRS never falls back to local in silence: the header bounds let it
+                    # pass (zeroed in dataset 3374), the points do not.
+                    raise Rejected(f"The source CRS {crs_info.name} does not fit the data: the points land "
+                                   "outside valid longitude and latitude.")
                 is_transformable = False
 
     # point data record format downgrade

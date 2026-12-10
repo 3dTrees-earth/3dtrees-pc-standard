@@ -4,7 +4,7 @@
 FROM ghcr.io/3dtrees-earth/3dtrees-pc-standard:1.2.1 AS projsrc
 
 FROM python:3.12-slim
-LABEL org.opencontainers.image.title="3dtrees-pc-standard" org.opencontainers.image.version="1.3.1"
+LABEL org.opencontainers.image.title="3dtrees-pc-standard" org.opencontainers.image.version="1.3.0"
 RUN pip install --no-cache-dir numpy==2.1.3 lazrs==0.7.0 pyproj==3.7.0 shapely==2.0.6 pyshp==2.3.1
 COPY --from=projsrc /usr/share/proj /opt/pc_standard/proj
 COPY geodata /opt/pc_standard/geodata

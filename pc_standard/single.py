@@ -118,6 +118,12 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
     if crs_info is not None:
         from . import plausible
         crs_problems = plausible.check(crs_info.horizontal, hdr.mins, hdr.maxs)
+        sea = plausible.at_sea(crs_problems)
+        # Only when nothing else rules the CRS out: local coordinates under a stale tag (outside its
+        # area of use) still fall back to local, as before.
+        if sea and len(crs_problems) == 1 and not source_crs:
+            raise Rejected(f"The file's CRS {crs_info.name} puts the data at sea ({sea.split(': ', 1)[1].rstrip('.')}); "
+                           "give the right CRS with --source-crs, or 'local' to keep the coordinates as they are.")
         if crs_problems:
             for p in crs_problems:
                 log.warn(f"CRS {crs_info.name} not usable: {p}")
@@ -253,6 +259,11 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
             convex_hull_wgs84 = np.column_stack([lon, lat])
             if np.any((lon >= 180) | (lon <= -180) | (lat >= 90) | (lat <= -90)) or not np.all(np.isfinite(convex_hull_wgs84)):
                 log.warn("Implausible bbox detected.")
+                if crs_info.source.startswith("source_crs"):
+                    # A given CRS never falls back to local in silence: the header bounds let it
+                    # pass (zeroed in dataset 3374), the points do not.
+                    raise Rejected(f"The source CRS {crs_info.name} does not fit the data: the points land "
+                                   "outside valid longitude and latitude.")
                 is_transformable = False
 
     # point data record format downgrade

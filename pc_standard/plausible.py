@@ -29,6 +29,7 @@ MARGIN_DEG = 2.0
 # About 5.5 km: Natural Earth 10 m misses mangroves and tidal flats (Suriname SU5 lies 0-2 km
 # beyond it). Same value as the upload check (3dtrees-api las_preflight).
 LAND_BUFFER_DEG = 0.05
+SEA = "The data lie at sea"
 
 
 def _ll_points(crs, mins, maxs):
@@ -97,6 +98,12 @@ def classify(crs, mins, maxs) -> tuple[list[str], list[str]]:
         any(geo.point_on_land(float(a), float(b), "ne_10m_minor_islands.shp", LAND_BUFFER_DEG)
             for a, b in zip(lon, lat))
     if not on_land:
-        soft.append(f"Neither the centre ({lon[0]:.4f}, {lat[0]:.4f}) nor a corner of the data lies on land.")
+        soft.append(f"{SEA}: neither the centre ({lon[0]:.4f}, {lat[0]:.4f}) nor a corner lies on land.")
     return problems, soft
+
+
+def at_sea(reasons) -> str | None:
+    """The at-sea reason among ``reasons``, if any. At sea always stops the run (Kilian, 10 Dec 2026):
+    the uploader names the CRS that lands on land, or 'local', or replaces the file."""
+    return next((r for r in reasons if r.startswith(SEA)), None)
 

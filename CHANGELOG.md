@@ -5,6 +5,11 @@
 Rewritten in Python (the 1.2.1 R code stays in `src/`, its image in `Dockerfile.r-1.2.1`).
 
 ### Fixed
+- A CRS that puts the data at sea stops the run, whether given with `--source-crs` or read from the file
+  (0.05 degree coastal buffer). A file CRS that is also outside its area of use still falls back to local,
+  so local scans with a stale UTM tag keep working.
+- Header bounds written as zeros were taken for longitude/latitude; a `--source-crs` the points cannot be in
+  (checked on the points, not the header) now stops the run instead of turning the data local in silence.
 - The land check never failed: `length(st_within())` counts query points, not matches. The new plausibility test uses real point-in-polygon checks.
 - Flags of the first points could be random (rlas `std::vector<bool>` bug); flags are now copied exactly.
 - Extended scan angles changed by ±0.006° on write; they are now copied exactly.

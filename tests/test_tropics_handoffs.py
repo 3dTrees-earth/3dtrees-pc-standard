@@ -1,5 +1,6 @@
 """Tropics georeferencing handoffs (std13/report.md, 10 Dec 2026)."""
 import glob
+import struct
 import json
 
 from pyproj import CRS
@@ -23,16 +24,14 @@ def test_h2_a_coastal_plot_just_beyond_the_land_polygons_keeps_its_file_crs(tmp_
     assert crs["source"] == "file_wkt" and crs["epsg"] == 32621
 
 
-def test_h2_open_sea_still_drops_the_file_crs(tmp_path):
-    # About 280 km east of Barbados: the buffer does not reach it.
+def test_h2_a_file_crs_that_puts_the_data_at_sea_stops(tmp_path):
+    # About 280 km east of Barbados: the buffer does not reach it, and at sea stops the run.
     p = make_las(tmp_path / "in.las", x0=500000.0, y0=1500000.0, epsg=None, wkt=UTM21N)
-    out = tmp_path / "o"
-    assert run_tool(p, out) == 0
-    assert _crs(out)["epsg"] is None
+    assert run_tool(p, tmp_path / "o") != 0
 
 
 def test_h1_the_collection_step_keeps_a_source_crs_given_to_the_single_file_step(tmp_path):
-    p = make_las(tmp_path / "in.las", x0=500000.0, y0=1500000.0, epsg=None)
+    p = make_las(tmp_path / "in.las", x0=604972.0, y0=644286.0, z0=-25.0, extent=70.0, epsg=None)
     single = tmp_path / "single"
     assert run_tool(p, single, "--source-crs", "32621") == 0
     assert _crs(single)["epsg"] == 32621
@@ -62,3 +61,23 @@ def test_h4_local_keeps_degree_values_as_they_are(tmp_path):
     out = tmp_path / "o"
     assert run_tool(_degrees(tmp_path), out, "--source-crs", "local") == 0
     assert _crs(out)["epsg"] is None
+
+
+def _zeroed_bounds(tmp_path):
+    # Dataset 3374 pattern: local metres at a fine scale, header bounds written as zeros.
+    p = make_las(tmp_path / "in.las", x0=-1062.0, y0=11.0, extent=30.0,
+                 scale=(4e-8, 2.5e-7, 1.7e-8), offset=(-1000.0, -100.0, 0.0), z0=0.0, epsg=None)
+    with open(p, "r+b") as f:
+        f.seek(179)
+        f.write(struct.pack("<6d", 0, 0, 0, 0, 0, 0))
+    return p
+
+
+def test_zeroed_header_bounds_are_not_taken_for_degrees(tmp_path):
+    out = tmp_path / "o"
+    assert run_tool(_zeroed_bounds(tmp_path), out) == 0
+    assert _crs(out)["source"] == "local"
+
+
+def test_a_source_crs_the_points_cannot_be_in_stops_instead_of_turning_local(tmp_path):
+    assert run_tool(_zeroed_bounds(tmp_path), tmp_path / "o", "--source-crs", "4326") != 0

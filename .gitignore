@@ -60,3 +60,9 @@ rsconnect/
 
 # End of https://www.toptal.com/developers/gitignore/api/r.DS_Store
 .DS_Store
+
+# Python port
+pc_standard/data/
+__pycache__/
+*.pyc
+.venv/

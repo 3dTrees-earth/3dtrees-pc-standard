@@ -48,13 +48,10 @@ def test_origin_option_is_gone(tmp_path):
     assert run_tool(p, out, "--source-crs", "25832", "--source-crs-origin", "uploader") == 1
 
 
-def test_at_sea_is_only_a_warning(tmp_path):
-    # UTM 31N coordinates in the North Sea: a person confirmed the CRS, so it is used and the log warns
+def test_a_source_crs_that_puts_the_data_at_sea_stops(tmp_path):
+    # UTM 31N coordinates in the North Sea: at sea stops the run (Kilian, 10 Dec 2026)
     p = make_las(tmp_path / "a.las", epsg=None, x0=500000, y0=6000000)
-    out = tmp_path / "o"
-    assert run_tool(p, out, "--source-crs", "32631") == 0
-    assert "EPSG:32631" in crs_of(out)
-    assert "Warning about the source CRS" in log_of(out) and "on land" in log_of(out)
+    assert run_tool(p, tmp_path / "o", "--source-crs", "32631") != 0
 
 
 def test_wkt_source_crs(tmp_path):

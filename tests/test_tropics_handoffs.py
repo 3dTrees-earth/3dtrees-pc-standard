@@ -24,16 +24,14 @@ def test_h2_a_coastal_plot_just_beyond_the_land_polygons_keeps_its_file_crs(tmp_
     assert crs["source"] == "file_wkt" and crs["epsg"] == 32621
 
 
-def test_h2_open_sea_still_drops_the_file_crs(tmp_path):
-    # About 280 km east of Barbados: the buffer does not reach it.
+def test_h2_a_file_crs_that_puts_the_data_at_sea_stops(tmp_path):
+    # About 280 km east of Barbados: the buffer does not reach it, and at sea stops the run.
     p = make_las(tmp_path / "in.las", x0=500000.0, y0=1500000.0, epsg=None, wkt=UTM21N)
-    out = tmp_path / "o"
-    assert run_tool(p, out) == 0
-    assert _crs(out)["epsg"] is None
+    assert run_tool(p, tmp_path / "o") != 0
 
 
 def test_h1_the_collection_step_keeps_a_source_crs_given_to_the_single_file_step(tmp_path):
-    p = make_las(tmp_path / "in.las", x0=500000.0, y0=1500000.0, epsg=None)
+    p = make_las(tmp_path / "in.las", x0=604972.0, y0=644286.0, z0=-25.0, extent=70.0, epsg=None)
     single = tmp_path / "single"
     assert run_tool(p, single, "--source-crs", "32621") == 0
     assert _crs(single)["epsg"] == 32621

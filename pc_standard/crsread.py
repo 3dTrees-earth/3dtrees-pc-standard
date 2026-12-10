@@ -448,9 +448,8 @@ def resolve(file_info, source_value, mins, maxs):
     """Combine the file CRS with --source-crs.  Returns (CrsInfo | None, notes).
 
     A source CRS is set by a person (the uploader, or the team from a documented source),
-    so when it is given it always wins over the file CRS (3DT-3544).  It only stops the run
-    on hard reasons (the coordinates cannot be in this CRS); soft reasons (at sea, a wide
-    span) become notes.  The notes go to the log, not into the metadata JSON."""
+    so when it is given it always wins over the file CRS (3DT-3544).  It stops the run on hard
+    reasons (the coordinates cannot be in this CRS) and at sea; a wide span becomes a note.  The notes go to the log, not into the metadata JSON."""
     from . import plausible
     from .validate import Rejected
 
@@ -465,6 +464,10 @@ def resolve(file_info, source_value, mins, maxs):
         hard, soft = plausible.classify(src.horizontal, mins, maxs)
         if hard:
             raise Rejected(f"The source CRS {src.name} does not fit the data: {hard[0].rstrip('.')}.")
+        sea = plausible.at_sea(soft)
+        if sea:
+            raise Rejected(f"The source CRS {src.name} puts the data at sea ({sea.split(': ', 1)[1].rstrip('.')}); "
+                           "give the CRS that places it on land, or 'local'.")
         notes += [f"Warning about the source CRS {src.name}: {s}" for s in soft]
     name = "local coordinates" if is_local else src.name
     if file_info is not None:

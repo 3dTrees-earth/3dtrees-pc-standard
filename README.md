@@ -10,10 +10,10 @@
 ## Usage
 
 ```bash
-docker build -t pc-standard:1.3.1 .
-docker run --rm -v $PWD:/data -w /data -e GALAXY_SLOTS=8 -e GALAXY_MEMORY_MB=16000 pc-standard:1.3.1 python -m pc_standard \
+docker build -t pc-standard:1.3.0 .
+docker run --rm -v $PWD:/data -w /data -e GALAXY_SLOTS=8 -e GALAXY_MEMORY_MB=16000 pc-standard:1.3.0 python -m pc_standard \
     --dataset-path input.laz --output-dir out --method single_file
-docker run --rm -v $PWD:/data -w /data pc-standard:1.3.1 python -m pc_standard --dataset-path tiles/ --output-dir out --method collection
+docker run --rm -v $PWD:/data -w /data pc-standard:1.3.0 python -m pc_standard --dataset-path tiles/ --output-dir out --method collection
 # without Docker
 pip install numpy==2.1.3 lazrs==0.7.0 pyproj==3.7.0 shapely==2.0.6 pyshp==2.3.1
 PC_STANDARD_PROJ_DATA=/path/to/proj PC_STANDARD_GEODATA=geodata python -m pc_standard --dataset-path input.laz --output-dir out

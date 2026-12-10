@@ -16,7 +16,7 @@ from .resources import Resources
 from .rheader import RHeader
 from .rjson import NULL, RList, RVec, dumps_compact, dumps_pretty
 
-TOOL_VERSION = "1.3.1"
+TOOL_VERSION = "1.3.0"
 from .rlog import RLogger, r_num
 from .stats import StatsSet
 

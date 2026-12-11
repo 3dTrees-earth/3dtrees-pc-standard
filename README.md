@@ -68,7 +68,7 @@ The full list of branches and messages is in [`docs/decision-tree.md`](docs/deci
    - An uploader-confirmed source CRS overrides the file CRS; the override is recorded.
    - A detected source CRS only fills a gap.
    - A source CRS that fails the check in step 3 stops the run.
-5. **No usable CRS:** the coordinates are kept and an explicit `LOCAL_CS` in metres is written; no hull GeoJSON. Earth-centred coordinates with nothing naming their CRS stop the run and ask for `--source-crs`.
+5. **No usable CRS:** the coordinates are kept and an explicit `LOCAL_CS` in metres is written; the hull GeoJSON is in local coordinates. Earth-centred coordinates with nothing naming their CRS stop the run and ask for `--source-crs`.
 6. **Convert to UTM:**
    - geographic degrees, Earth-centred coordinates and projected CRSs in feet go to the UTM zone of the data centre;
    - target: WGS 84 → 326xx/327xx, ETRS89 → 258xx, other datums → their EPSG "… / UTM zone" CRS when it exists;
@@ -95,7 +95,9 @@ The full list of branches and messages is in [`docs/decision-tree.md`](docs/deci
 
 **`NAME.log.jsonl`**: logger JSON lines (1.2.1 layout).
 
-**`NAME_convex_hull_wgs84.GeoJSON`**: the convex hull in WGS 84, only with a usable CRS.
+**`NAME_convex_hull_wgs84.GeoJSON`**: the convex hull in WGS 84, with a usable CRS.
+
+**`NAME_convex_hull_local.GeoJSON`**: the convex hull in local coordinates, without one. Its `crs` is the `LOCAL_CS` of the LAZ; GDAL and QGIS read that, but a reader that ignores `crs` takes the numbers for longitude and latitude.
 
 **`collection_summary.json`** (collection mode):
 - the 1.2.1 keys;

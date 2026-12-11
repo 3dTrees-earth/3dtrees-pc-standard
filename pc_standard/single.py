@@ -1,6 +1,7 @@
 """Port of src/run_single.R (3dtrees-pc-standard 1.2.1)."""
 from __future__ import annotations
 
+import json
 import math
 import os
 import random
@@ -93,7 +94,8 @@ def run_single(f: str, output_folder: str, min_density: int, log: RLogger,
                          log, res, source_crs, timer)
     except Rejected:
         import glob as _glob
-        for p in [log_path, metadata_tmp_path, metadata_path, os.path.join(output_folder, fname + "_convex_hull_wgs84.GeoJSON")] \
+        for p in [log_path, metadata_tmp_path, metadata_path, os.path.join(output_folder, fname + "_convex_hull_wgs84.GeoJSON"),
+                  os.path.join(output_folder, fname + "_convex_hull_local.GeoJSON")] \
                 + _glob.glob(os.path.join(output_folder, f".{fname}.laz.*.tmp")):
             if os.path.exists(p):
                 os.remove(p)
@@ -429,6 +431,10 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
         write_geojson(os.path.join(output_folder, fname + "_convex_hull_wgs84.GeoJSON"),
                       fname + "_convex_hull_wgs84", convex_hull_wgs84)
         log.info("CRS is valid and transformable and the convex hull was written to convex_hull_wgs84.GeoJSON")
+    else:
+        write_geojson(os.path.join(output_folder, fname + "_convex_hull_local.GeoJSON"),
+                      fname + "_convex_hull_local", np.vstack([ring, ring[:1]]), local=True)
+        log.info("The convex hull was written in local coordinates to convex_hull_local.GeoJSON")
     log.info(f"File {fname} is valid and has been written to {output_file}.")
     log.info("Writing Lasinfo for pointcloud before and after standardization.")
     pre = las_info(stats_pre, names, (xr[0], yr[0], xr[1], yr[1]), n, crs_in)
@@ -681,11 +687,14 @@ def encode_points(cols: dict, pf: int, hdr, eb_layout, eb_size: int):
     return rec, Xi, Yi, Zi, rn_out
 
 
-def write_geojson(path: str, layer: str, ring: np.ndarray) -> None:
+def write_geojson(path: str, layer: str, ring: np.ndarray, local: bool = False) -> None:
+    """The hull as GeoJSON in WGS 84, or with local=True in local coordinates. GeoJSON without a CRS
+    (or with "crs": null) is read as WGS 84, so a local one names the LOCAL_CS of the LAZ, which GDAL reads."""
+    crs = json.dumps(LOCAL_CS_WKT1) if local else '"urn:ogc:def:crs:OGC:1.3:CRS84"'
     coords = ", ".join(f"[ {repr(float(x))}, {repr(float(y))} ]" for x, y in ring)
     txt = ('{\n"type": "FeatureCollection",\n'
            f'"name": "{layer}",\n'
-           '"crs": { "type": "name", "properties": { "name": "urn:ogc:def:crs:OGC:1.3:CRS84" } },\n'
+           f'"crs": {{ "type": "name", "properties": {{ "name": {crs} }} }},\n'
            '"features": [\n'
            '{ "type": "Feature", "properties": { }, "geometry": { "type": "Polygon", "coordinates": [ [ '
            + coords + ' ] ] } }\n]\n}\n')

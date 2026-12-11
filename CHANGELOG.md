@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+- `--source-crs` that differs from a usable file CRS now reprojects the points from the file CRS into the given
+  CRS instead of relabelling them (Kilian, 11 Dec 2026). A multi-file dataset whose tiles carry different CRSs
+  passes the collection gate when one CRS is given for all tiles. Data outside the given CRS's area of use stop.
+
+### Fixed
+- Converted input (Earth-centred, degrees, feet): the WGS 84 hull and the point density now come from the
+  converted coordinates. An Earth-centred file's hull lay on the equator (dataset 3452); the density of degree
+  input was 1e10-1e14 points/m2 and of US-feet input points/ft2 (false low-density warning).
+
 ## 1.3.0 (2026-12-10)
 
 Rewritten in Python (the 1.2.1 R code stays in `src/`, its image in `Dockerfile.r-1.2.1`).

@@ -36,6 +36,7 @@ class CrsInfo:
     epsg: int | None
     repairs: list = field(default_factory=list)
     raw: str = ""               # the text the CRS was read from
+    reproject_to: object = None  # CrsInfo of a given --source-crs that differs from this (file) CRS
 
     @property
     def name(self) -> str:
@@ -460,6 +461,10 @@ def resolve(file_info, source_value, mins, maxs):
         src, is_local = parse_source_crs(source_value)
     except ValueError as e:
         raise Rejected(f"The source CRS \"{source_value[:60]}\" cannot be used: {e}.") from e
+    if src is not None and file_info is not None and not same_horizontal(src.horizontal, file_info.horizontal):
+        # Kilian, 11 Dec 2026: a usable file CRS that differs from the given one is reprojected into
+        # the given CRS (the file says where the points are, the person says where they should be).
+        return _reproject(file_info, src, mins, maxs)
     if src is not None:
         hard, soft = plausible.classify(src.horizontal, mins, maxs)
         if hard:
@@ -486,3 +491,47 @@ def resolve(file_info, source_value, mins, maxs):
     else:
         notes.append(f"Used the source CRS ({name}); the file names no usable CRS.")
     return (None if is_local else src), notes
+
+
+def _plain(crs):
+    """The CRS without a datum-shift wrapper (TOWGS84 / BoundCRS)."""
+    return crs.source_crs if crs is not None and crs.is_bound else crs
+
+
+def same_horizontal(a, b) -> bool:
+    """Two horizontal CRSs are the same (pyproj equivalence, axis order and TOWGS84 zeros ignored)."""
+    a, b = _plain(a), _plain(b)
+    if a is None or b is None:
+        return a is b
+    try:
+        if a.equals(b, ignore_axis_order=True):
+            return True
+    except Exception:  # noqa: BLE001
+        pass
+    ea, eb = a.to_epsg(min_confidence=90), b.to_epsg(min_confidence=90)
+    return ea is not None and ea == eb
+
+
+def label(info) -> str:
+    return f"EPSG:{info.epsg}" if info.epsg else info.name
+
+
+def _reproject(file_info, src, mins, maxs):
+    """The file's (usable) CRS stays the source of the coordinates; the points are reprojected into
+    the given CRS. Stops when the data lie outside the given CRS's area of use."""
+    from . import plausible
+    from .validate import Rejected
+
+    lon, lat = plausible._ll_points(file_info.horizontal, mins, maxs)
+    aou = src.horizontal.area_of_use
+    if aou is not None:
+        m = plausible.MARGIN_DEG
+        w, s_, e, n = aou.west - m, aou.south - m, aou.east + m, aou.north + m
+        inside_lon = ((lon >= w) & (lon <= e)) if aou.west <= aou.east else ((lon >= w) | (lon <= e))
+        if not bool(((inside_lon) & (lat >= s_) & (lat <= n)).all()):
+            raise Rejected(f"The data (centre {lon[0]:.4f}, {lat[0]:.4f} in the file's CRS {label(file_info)}) lie "
+                           f"outside the area of use of the given CRS {src.name} "
+                           f"({aou.name.split(':')[0].rstrip('.')}); it cannot be reprojected there.")
+    note = (f"File CRS {label(file_info)} differs from the given CRS {label(src)}: reprojected to {label(src)}")
+    return CrsInfo(file_info.source, file_info.crs, file_info.horizontal, file_info.epsg,
+                   list(file_info.repairs), file_info.raw, reproject_to=src), [note]

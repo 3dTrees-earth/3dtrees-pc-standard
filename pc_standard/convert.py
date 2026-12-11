@@ -54,7 +54,7 @@ class Conversion:
 
     def apply(self, x, y, z):
         t = self.transformer()
-        if self.kind == "geocentric":
+        if self.kind == "geocentric" or getattr(self.source, "is_geocentric", False):
             return t.transform(x, y, z)
         xx, yy = t.transform(x, y)
         return np.asarray(xx), np.asarray(yy), z * self.z_factor
@@ -175,4 +175,54 @@ def plan(crs, mins, maxs, vertical=None) -> Conversion | None:
     conv.method = (f"Converted {what} from {crs.name} to {target.name} (EPSG:{code}) with PROJ ({desc}); "
                    f"scale {UTM_SCALE} m" + (f", Z multiplied by {z_factor}" if z_factor != 1.0 else "")
                    + heights + ".")
+    return conv
+
+
+def plan_reproject(file_info, given, mins, maxs) -> Conversion:
+    """Reproject from the file's CRS into a given --source-crs that differs from it. A geographic or
+    Earth-centred given CRS ends in its UTM zone (as for every converted input); a projected one
+    is the target itself. A height system the file names is kept (in metres)."""
+    pyproj = geo._pyproj()
+    from . import plausible
+    src_h, tgt_h = file_info.horizontal, given.horizontal
+    lon, lat = plausible._ll_points(src_h, mins, maxs)
+    lon, lat = float(lon[0]), float(lat[0])
+    feet = tgt_h.is_projected and tgt_h.axis_info and "foot" in (tgt_h.axis_info[0].unit_name or "").lower()
+    if tgt_h.is_geographic or tgt_h.is_geocentric or feet:
+        final_h, code = _target_for(tgt_h, lon, lat)
+    else:
+        final_h, code = tgt_h, given.epsg or tgt_h.to_epsg(min_confidence=70)
+    file_vertical = next((c for c in file_info.crs.sub_crs_list if c.is_vertical), None) \
+        if file_info.crs.is_compound else None
+    given_vertical = next((c for c in given.crs.sub_crs_list if c.is_vertical), None) \
+        if given.crs.is_compound else None
+    z_factor = 1.0
+    vertical_out = None
+    if file_vertical is not None and not src_h.is_geocentric:
+        vertical_out, z_factor = _vertical_in_metres(file_vertical)
+    elif given_vertical is not None and not src_h.is_geocentric:
+        vertical_out, z_factor = _vertical_in_metres(given_vertical)
+        if src_h.is_projected and src_h.axis_info:
+            z_factor = src_h.axis_info[0].unit_conversion_factor
+    elif src_h.is_projected and src_h.axis_info and "foot" in (src_h.axis_info[0].unit_name or "").lower():
+        z_factor = src_h.axis_info[0].unit_conversion_factor
+    target = final_h
+    if vertical_out is not None:
+        from pyproj.crs import CompoundCRS
+        target = CompoundCRS(name=f"{final_h.name} + {vertical_out.name}", components=[final_h, vertical_out])
+    conv = Conversion(src_h, target, code, "", "reproject", z_factor, vertical=vertical_out,
+                      target_horizontal=final_h)
+    centre = [(a + b) / 2 for a, b in zip(mins, maxs)]
+    xs = np.array([mins[0], maxs[0], mins[0], maxs[0], centre[0]])
+    ys = np.array([mins[1], mins[1], maxs[1], maxs[1], centre[1]])
+    zs = np.array([mins[2], mins[2], maxs[2], maxs[2], centre[2]])
+    X, Y, Z = conv.apply(xs, ys, zs)
+    conv.offset = (math.floor(float(np.min(X))), math.floor(float(np.min(Y))), math.floor(float(np.min(Z))))
+    desc = pyproj.Transformer.from_crs(src_h, final_h, always_xy=True).description
+    via = "" if final_h is tgt_h else f" (the given CRS {tgt_h.name} is not metric: its UTM zone)"
+    heights = f"; heights kept in {vertical_out.name}" if vertical_out is not None else (
+        "; heights are ellipsoidal" if src_h.is_geocentric else "")
+    conv.method = (f"Reprojected from the file's CRS {src_h.name} to the given CRS {target.name} (EPSG:{code})"
+                   f"{via} with PROJ ({desc}); scale {UTM_SCALE} m"
+                   + (f", Z multiplied by {z_factor}" if z_factor != 1.0 else "") + heights + ".")
     return conv

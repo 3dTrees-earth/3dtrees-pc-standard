@@ -27,7 +27,6 @@ PC_STANDARD_PROJ_DATA=/path/to/proj PC_STANDARD_GEODATA=geodata python -m pc_sta
 | `--output-dir`, `--output_dir` | existing output folder |
 | `--method` | `single_file` (default) or `collection` |
 | `--source-crs` | CRS of the input coordinates: an EPSG code (`25832`, `EPSG:25832`), a WKT string, or `local` |
-| `--source-crs-origin` | `detected` (default): found by a preflight check, only used when the file names no usable CRS; `uploader`: confirmed by the uploader, overrides the file CRS |
 | `--min-density` | point density warning threshold in points/m² (default 10) |
 | `--approx-location "(lon, lat)"`, `--approx-lon/--approx-lat` | collection centroid supplied by the user (WGS 84) |
 
@@ -63,11 +62,10 @@ The full list of branches and messages is in [`docs/decision-tree.md`](docs/deci
 
    EPSG codes are identified with `min_confidence = 25`.
 3. **Check that the CRS fits the data.** The header-bounds centre and corners must lie in the CRS area of use (+2°) and on land (Natural Earth 10 m land or minor islands). Degrees and Earth-centred coordinates must have plausible ranges. A CRS that fails is not used, and the reasons are recorded.
-4. **Apply `--source-crs`.**
-   - A valid file CRS wins over a detected source CRS.
-   - An uploader-confirmed source CRS overrides the file CRS; the override is recorded.
-   - A detected source CRS only fills a gap.
-   - A source CRS that fails the check in step 3 stops the run.
+4. **Apply `--source-crs`.** A given CRS always decides the output CRS.
+   - The file has no usable CRS (none, or it failed step 3): the given CRS labels the coordinates. A given CRS that fails the check in step 3 stops the run.
+   - The file CRS is usable and the same (pyproj equivalence; axis order and a zero TOWGS84 ignored): nothing changes.
+   - The file CRS is usable and differs: the points are reprojected from the file CRS into the given CRS (`conversion.kind = reproject`, `crs.reprojected_from`). Data outside the given CRS's area of use (+2°) stop the run. A given geographic or Earth-centred CRS ends in its UTM zone, as in step 6.
 5. **No usable CRS:** the coordinates are kept and an explicit `LOCAL_CS` in metres is written; the hull GeoJSON is in local coordinates. Earth-centred coordinates with nothing naming their CRS stop the run and ask for `--source-crs`.
 6. **Convert to UTM:**
    - geographic degrees, Earth-centred coordinates and projected CRSs in feet go to the UTM zone of the data centre;

@@ -70,8 +70,12 @@ def run_single(f: str, output_folder: str, min_density: int, log: RLogger,
     hdr0 = check_input(f)  # 1.3.0: reject unusable input before anything is written
     if source_crs:
         from . import crsread as _cr
-        # validate the source CRS before anything is written
-        _cr.resolve(None, source_crs, hdr0.mins, hdr0.maxs)
+        # validate the source CRS text before anything is written; whether it fits the data, or is
+        # reprojected into from the file's CRS, is decided once the file CRS is read
+        try:
+            _cr.parse_source_crs(source_crs)
+        except ValueError as e:
+            raise Rejected(f"The source CRS \"{source_crs[:60]}\" cannot be used: {e}.") from e
     fname = os.path.basename(f)
     import re
     fname = re.sub(r"\.las$|\.laz$", "", fname, count=1)
@@ -317,7 +321,10 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
         full_crs = crs_info.crs
         vertical = (next((s for s in full_crs.sub_crs_list if s.is_vertical), None)
                     if full_crs is not None and full_crs.is_compound else None)
-        conv = convert.plan(crs_info.horizontal, (xr[0], yr[0], zr[0]), (xr[1], yr[1], zr[1]), vertical)
+        if crs_info.reproject_to is not None:
+            conv = convert.plan_reproject(crs_info, crs_info.reproject_to, (xr[0], yr[0], zr[0]), (xr[1], yr[1], zr[1]))
+        else:
+            conv = convert.plan(crs_info.horizontal, (xr[0], yr[0], zr[0]), (xr[1], yr[1], zr[1]), vertical)
         if conv is not None:
             log.warn(conv.method)
             tgt = conv.target
@@ -482,9 +489,12 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
         pj = conv.target if conv is not None else crs_info.crs
         kind = ("projected" if pj.is_projected else "geographic" if pj.is_geographic else
                 "geocentric" if pj.is_geocentric else "compound" if pj.is_compound else "other")
-        cblock = [("source", crs_info.source), ("kind", kind),
+        cblock = [("source", "source_crs" if crs_info.reproject_to is not None else crs_info.source), ("kind", kind),
                   ("epsg", conv.target_epsg if conv is not None else crs_info.epsg), ("name", pj.name),
                   ("wkt", wkt_out)]
+        if crs_info.reproject_to is not None and conv is not None:
+            from .crsread import label as _label
+            cblock.append(("reprojected_from", f"{_label(crs_info)} ({crs_info.source})"))
     crs_block = RList.named([(k, RVec("int" if k == "epsg" else "chr", [v])) for k, v in cblock] +
                             [("repairs", RVec("chr", list(crs_info.repairs) if crs_info is not None else [], asis=True))])
     conv_block = NULL if conv is None else RList.named([
@@ -514,6 +524,8 @@ def _may_convert(crs_info) -> bool:
     """True when convert.plan() can convert this CRS (degrees, Earth-centred, feet)."""
     if crs_info is None:
         return False
+    if crs_info.reproject_to is not None:
+        return True
     h = crs_info.horizontal
     if h.is_geographic or h.is_geocentric:
         return True

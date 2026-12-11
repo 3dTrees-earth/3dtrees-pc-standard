@@ -7,6 +7,7 @@ import os
 import re
 import sys
 
+from . import __version__
 from .resources import Resources
 
 
@@ -50,6 +51,7 @@ def validate_pair(lon, lat):
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="3DTrees LAS/LAZ validation and standardization tool")
+    p.add_argument("--version", action="version", version=__version__)
     p.add_argument("--dataset-path", "--dataset_path", dest="dataset_path", type=str, required=True, default="/in/",
                    help="Input dataset path of (LAS/LAZ) files or folders")
     p.add_argument("--output-dir", "--output_dir", dest="output_dir", type=str, required=True, default="/out",

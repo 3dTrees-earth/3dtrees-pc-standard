@@ -469,6 +469,17 @@ def resolve(file_info, source_value, mins, maxs):
             raise Rejected(f"The source CRS {src.name} puts the data at sea ({sea.split(': ', 1)[1].rstrip('.')}); "
                            "give the CRS that places it on land, or 'local'.")
         notes += [f"Warning about the source CRS {src.name}: {s}" for s in soft]
+    if src is not None and file_info is not None and not src.crs.is_compound and src.horizontal.is_projected:
+        # A height system the file names stays when the person gives only a horizontal CRS
+        # (Kilian, 11 Dec 2026): the given CRS says where the points lie, the file says what Z is.
+        vertical = next((s for s in file_info.crs.sub_crs_list if s.is_vertical), None) \
+            if file_info.crs.is_compound else None
+        if vertical is not None:
+            pyproj = _pyproj()
+            compound = pyproj.crs.CompoundCRS(name=f"{src.crs.name} + {vertical.name}",
+                                              components=[src.crs, vertical])
+            src = _finish("source_crs", compound, [], f"{src.raw} + {vertical.name}")
+            notes.append(f"Kept the file's height system {vertical.name} with the source CRS.")
     name = "local coordinates" if is_local else src.name
     if file_info is not None:
         notes.append(f"The source CRS ({name}) overrides the file CRS {file_info.name}.")

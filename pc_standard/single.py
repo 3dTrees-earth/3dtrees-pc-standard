@@ -214,11 +214,11 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
         log.error("Z coordinate range is not plausible: < -100 or > 5500")
 
     ring = hull.result()  # R: chull on all points (sampled above 5e8 points, unseeded)
-    covered_area = geo.polygon_area(ring) if ring.shape[0] >= 3 else 0.0
-    point_density = n / covered_area if covered_area > 0 else math.inf
-    log.info(f"Point density: {r_num(point_density)} points/m², minimum threshold: {min_density} points/m²")
-    if point_density <= min_density:
-        log.warn(f"Point density is less than or equal to {min_density} points per square meter. Is this maybe ALS data or multiple separated plots in one file?")
+    # Degrees, Earth-centred X/Y and feet are no metric plane: when the coordinates will be
+    # converted, the hull and the density come from the converted points (pass B).
+    deferred_density = _may_convert(crs_info)
+    if not deferred_density:
+        _log_density(log, ring, n, min_density)
     log.info("Extend check compleate, start attribute check.")
 
     rh = RHeader(hdr)
@@ -256,7 +256,13 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
         if is_transformable:
             closed = np.vstack([ring, ring[:1]])
             t4326 = geo.transformer(crs_in, 4326)
-            lon, lat = t4326.transform(closed[:, 0], closed[:, 1])
+            if crs_in.pj is not None and crs_in.pj.is_geocentric:
+                # X/Y alone are no position on an Earth-centred CRS (Z = 0 would put the ring on the
+                # equator): this ring only tests the transform; pass B rebuilds the hull in UTM.
+                zc = np.full(closed.shape[0], (zr[0] + zr[1]) / 2)
+                lon, lat, _ = t4326.transform(closed[:, 0], closed[:, 1], zc)
+            else:
+                lon, lat = t4326.transform(closed[:, 0], closed[:, 1])
             convex_hull_wgs84 = np.column_stack([lon, lat])
             if np.any((lon >= 180) | (lon <= -180) | (lat >= 90) | (lat <= -90)) or not np.all(np.isfinite(convex_hull_wgs84)):
                 log.warn("Implausible bbox detected.")
@@ -384,6 +390,7 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
                        eb_size=lay.record_length - BASE_RECORD_LENGTH[lay.pf_out],
                        generating_software=writer14.TOOL)
     est = writer14.EncodeStats()
+    hull_conv = geo.HullAccumulator()
     try:
         for raw, cols in iter_decoded(hdr, res.chunk_points(hdr.record_length)):
             m = raw.shape[0]
@@ -396,6 +403,7 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
                 X, Y, Z = cols["X"], cols["Y"], cols["Z"]
                 if conv is not None:
                     X, Y, Z = convert_parallel(pool, conv, X, Y, Z, res.cores)
+                    hull_conv.add(np.asarray(X), np.asarray(Y))
                 Xi = quantize_coord(X, offset[0], scale[0])
                 Yi = quantize_coord(Y, offset[1], scale[1])
                 Zi = quantize_coord(Z, offset[2], scale[2])
@@ -410,6 +418,16 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
     writer.close()
     if est.clamped_returns:
         log.warn(f"{est.clamped_returns} points had return numbers outside 1..n; they were clamped.")
+    if conv is not None:
+        # hull and density of the converted (metric, UTM) coordinates; the WGS 84 hull from that ring
+        ring = hull_conv.result()
+        if is_transformable and ring.shape[0] >= 1:
+            closed = np.vstack([ring, ring[:1]])
+            tw = geo._pyproj().Transformer.from_crs(conv.target_horizontal or conv.target, 4326, always_xy=True)
+            lon, lat = tw.transform(closed[:, 0], closed[:, 1])
+            convex_hull_wgs84 = np.column_stack([np.asarray(lon), np.asarray(lat)])
+    if deferred_density:
+        _log_density(log, ring, n, min_density)
 
     timer.start("read-back check and statistics (pass C)")
     # ------------------------------------------------- pass C: read back, verify, statistics
@@ -490,6 +508,27 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
     with open(metadata_tmp_path, "w", encoding="utf-8") as fh:
         fh.write(dumps_pretty(doc) + "\n")
     os.replace(metadata_tmp_path, metadata_path)
+
+
+def _may_convert(crs_info) -> bool:
+    """True when convert.plan() can convert this CRS (degrees, Earth-centred, feet)."""
+    if crs_info is None:
+        return False
+    h = crs_info.horizontal
+    if h.is_geographic or h.is_geocentric:
+        return True
+    if h.is_projected and h.axis_info:
+        return abs(h.axis_info[0].unit_conversion_factor - 1.0) >= 1e-12 and \
+            "foot" in (h.axis_info[0].unit_name or "").lower()
+    return False
+
+
+def _log_density(log, ring, n, min_density):
+    covered_area = geo.polygon_area(ring) if ring.shape[0] >= 3 else 0.0
+    point_density = n / covered_area if covered_area > 0 else math.inf
+    log.info(f"Point density: {r_num(point_density)} points/m², minimum threshold: {min_density} points/m²")
+    if point_density <= min_density:
+        log.warn(f"Point density is less than or equal to {min_density} points per square meter. Is this maybe ALS data or multiple separated plots in one file?")
 
 
 def list_free_iter(it):

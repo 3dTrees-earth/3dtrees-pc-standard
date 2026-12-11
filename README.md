@@ -28,7 +28,6 @@ PC_STANDARD_PROJ_DATA=/path/to/proj PC_STANDARD_GEODATA=geodata python -m pc_sta
 | `--method` | `single_file` (default) or `collection` |
 | `--source-crs` | CRS of the input coordinates: an EPSG code (`25832`, `EPSG:25832`), a WKT string, or `local` |
 | `--source-crs-origin` | `detected` (default): found by a preflight check, only used when the file names no usable CRS; `uploader`: confirmed by the uploader, overrides the file CRS |
-| `--removeable_attributes A B …` | attributes to drop: core attributes are written as 0, extra-bytes attributes are left out |
 | `--min-density` | point density warning threshold in points/m² (default 10) |
 | `--approx-location "(lon, lat)"`, `--approx-lon/--approx-lat` | collection centroid supplied by the user (WGS 84) |
 

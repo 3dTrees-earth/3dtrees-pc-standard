@@ -77,6 +77,7 @@ Rewritten in Python (the 1.2.1 R code stays in `src/`, its image in `Dockerfile.
 ### Changed
 - The output is always LAS 1.4 (PF 6/7/8). The `after_standardization` statistics describe the written file.
 - In the `crs` text fields, `input` names the identified EPSG code.
+- `--removeable_attributes` is gone; every attribute is kept.
 
 ## 1.2.1
 

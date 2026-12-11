@@ -58,8 +58,6 @@ def build_parser() -> argparse.ArgumentParser:
                    help="Output directory")
     p.add_argument("--min-density", "--min_density", dest="min_density", type=int, required=False, default=10,
                    help="Minimum point density threshold (points per square meter)")
-    p.add_argument("--removeable_attributes", dest="removeable_attributes", type=str, required=False, default="",
-                   nargs="+", help="Argument to remove collumns, usually NA or empty ones, for single file checks.")
     p.add_argument("--method", type=str, default="single_file",
                    help="Is the input a single las/laz file or a colelction. Collection will check the collection while single files get standardized.")
     p.add_argument("--approx-location", "--approx_location", dest="approx_location", type=str, required=False,
@@ -100,14 +98,11 @@ def main(argv=None) -> int:
     from .single import RError
     from .validate import Rejected
 
-    rem = args.removeable_attributes
-    if isinstance(rem, str):
-        rem = [rem]
     try:
         if args.method == "single_file":
             from .single import run_single
 
-            run_single(args.dataset_path, args.output_dir, args.min_density, rem, RLogger(), res,
+            run_single(args.dataset_path, args.output_dir, args.min_density, RLogger(), res,
                        source_crs=args.source_crs)
         elif args.method == "collection":
             from .collection import run_collection

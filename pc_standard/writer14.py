@@ -64,7 +64,7 @@ def _descriptor(name, dtype, desc, options=0, no_data=b"\0" * 8, mn=b"\0" * 8, m
     return bytes(rec)
 
 
-def plan_layout(hdr: LasHeader, drop: set) -> OutputLayout:
+def plan_layout(hdr: LasHeader) -> OutputLayout:
     pf_out = PF_MAP[hdr.point_format]
     lay = OutputLayout(hdr.point_format, pf_out, BASE_RECORD_LENGTH[pf_out])
     if pf_out != hdr.point_format:
@@ -112,9 +112,6 @@ def plan_layout(hdr: LasHeader, drop: set) -> OutputLayout:
                     fname = f"{name}_{n}"
                     lay.notes.append(f"Two extra-bytes fields were named \"{name}\"; the repeat is now \"{fname}\".")
                     rec = rec[:4] + fname.encode("latin-1")[:32].ljust(32, b"\0") + rec[36:]
-                if fname in drop:
-                    lay.notes.append(f"Attribute \"{fname}\" removed on request (--removeable_attributes).")
-                    continue
                 if dim == 1:
                     lay.eb.append(EbField(fname, base, start, size, bytes(bytearray(rec[:2]) + bytes([base]) + rec[3:])))
                 else:
@@ -152,8 +149,7 @@ class EncodeStats:
 _RANK_TO_UNITS = 1.0 / 0.006
 
 
-def encode_records(hdr: LasHeader, raw: np.ndarray, lay: OutputLayout, Xi, Yi, Zi, st: EncodeStats,
-                   zero: set = frozenset()):
+def encode_records(hdr: LasHeader, raw: np.ndarray, lay: OutputLayout, Xi, Yi, Zi, st: EncodeStats):
     """Build LAS 1.4 records of ``lay.pf_out`` from raw input records (n, record_length)."""
     n = raw.shape[0]
     rl_in = raw.shape[1]
@@ -174,8 +170,7 @@ def encode_records(hdr: LasHeader, raw: np.ndarray, lay: OutputLayout, Xi, Yi, Z
     put(0, Xi, "<i4")
     put(4, Yi, "<i4")
     put(8, Zi, "<i4")
-    if "Intensity" not in zero:
-        put(12, f(12, "<u2"), "<u2")
+    put(12, f(12, "<u2"), "<u2")
     b14 = f(14, "u1").astype(np.int64)
     b15 = f(15, "u1").astype(np.int64)
     if pf < 6:
@@ -214,13 +209,10 @@ def encode_records(hdr: LasHeader, raw: np.ndarray, lay: OutputLayout, Xi, Yi, Z
         st.gps_outside_week = True
     put(14, (rn_c | (nr_c << 4)).astype(np.uint8), "u1")
     put(15, (flags | (chan << 4) | (sd << 6) | (ed << 7)).astype(np.uint8), "u1")
-    if "Classification" not in zero:
-        put(16, cls.astype(np.uint8), "u1")
-    if "UserData" not in zero:
-        put(17, ud, "u1")
+    put(16, cls.astype(np.uint8), "u1")
+    put(17, ud, "u1")
     put(18, (sa & 0xFFFF).astype(np.uint16), "<u2")
-    if "PointSourceID" not in zero:
-        put(20, psid, "<u2")
+    put(20, psid, "<u2")
     put(22, gps, "<f8")
     if lay.pf_out in (7, 8) and rgb_off is not None:
         for k in range(3):

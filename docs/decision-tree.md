@@ -116,7 +116,6 @@ Scale 0.001 m; offsets = floor of the converted minimum. Repair: "Converted … 
   - Type 0 is dropped; repair "Undocumented extra bytes … were dropped."
   - Bytes without a description are dropped; repair "N undescribed extra bytes per point were dropped."
 - **VLRs:** written are one WKT record (WKT1_GDAL, WKT2 if not expressible), the extra-bytes record and Text Area records. Every other VLR/EVLR is dropped; repair "Dropped the VLR USER/ID ("…")."
-- **Removed attributes:** a core attribute named in `--removeable_attributes` is written as 0; an extra-bytes attribute is left out.
 - **Scale/offset:** the source scale and offset are kept when every coordinate fits an int32. Otherwise scale 0.001 with offsets near the data; repair "The source scale/offset cannot store …". After a conversion, step 9 decides them.
 - **Coordinates:** the stored integers are copied exactly when scale and offset are kept and nothing was converted; otherwise they are quantised.
 - **Return numbers:** outside 1..n they are clamped (n < 1 → n = max(r, 1); r → clip(r, 1, n)) and counted; repair "N points had return numbers outside 1..n; they were clamped."

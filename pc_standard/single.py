@@ -59,7 +59,7 @@ def _check_scale(s: float) -> bool:
     return any(s == v for v in VALID_SCALES)
 
 
-def run_single(f: str, output_folder: str, min_density: int, removeable_attributes, log: RLogger,
+def run_single(f: str, output_folder: str, min_density: int, log: RLogger,
                res: Resources, source_crs: str | None = None) -> None:
     from .validate import Rejected, check_input
     from .resources import StepTimer
@@ -90,7 +90,7 @@ def run_single(f: str, output_folder: str, min_density: int, removeable_attribut
     log.to_file(log_path)
     try:
         _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_tmp_path, min_density,
-                         removeable_attributes, log, res, source_crs, timer)
+                         log, res, source_crs, timer)
     except Rejected:
         import glob as _glob
         for p in [log_path, metadata_tmp_path, metadata_path, os.path.join(output_folder, fname + "_convex_hull_wgs84.GeoJSON")] \
@@ -101,7 +101,7 @@ def run_single(f: str, output_folder: str, min_density: int, removeable_attribut
 
 
 def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_tmp_path, min_density,
-                     removeable_attributes, log, res, source_crs=None, timer=None):
+                     log, res, source_crs=None, timer=None):
     from .validate import Rejected
     log.info(f"Attempting to read file directly: {f}")
     log.info(f"File size: {os.path.getsize(f)} bytes")
@@ -231,8 +231,7 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
                 if w != r:
                     ebs[i].data_type = 10.0 if r == "numeric" else 6.0
 
-    rem = [a for a in (removeable_attributes or []) if a in names]
-    out_names = [nm for nm in names if nm not in rem]
+    out_names = list(names)
     log.info("Attributes compleate, start CRS check.")
 
     has_crs = not crs_in.is_na
@@ -328,10 +327,7 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
     from . import writer14
     from .lasio import read_header as _read_header
 
-    lay = writer14.plan_layout(hdr, set(rem))
-    zero = {a for a in rem if a in LASATTRIBUTES}
-    for a in sorted(zero):
-        lay.notes.append(f"Attribute \"{a}\" removed on request (--removeable_attributes); written as 0.")
+    lay = writer14.plan_layout(hdr)
     if conv is not None:
         scale, offset = conv.scale, conv.offset
     else:
@@ -401,7 +397,7 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
                 Xi = quantize_coord(X, offset[0], scale[0])
                 Yi = quantize_coord(Y, offset[1], scale[1])
                 Zi = quantize_coord(Z, offset[2], scale[2])
-            rec, rn = writer14.encode_records(hdr, raw, lay, Xi, Yi, Zi, est, zero)
+            rec, rn = writer14.encode_records(hdr, raw, lay, Xi, Yi, Zi, est)
             writer.write_records(rec, Xi, Yi, Zi, rn)
         writer.global_encoding = 0x10 | (1 if est.gps_outside_week else 0)
     except BaseException:

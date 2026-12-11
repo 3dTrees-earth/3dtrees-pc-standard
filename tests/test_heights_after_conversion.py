@@ -57,3 +57,26 @@ def test_earth_centred_heights_are_named_ellipsoidal(tmp_path):
     assert run_tool(p, out) == 0
     meta, _ = _out(out)
     assert "heights are ellipsoidal" in json.dumps(meta)
+
+
+def _utm32_dhhn2016(tmp_path):
+    # ETRS89 / UTM 32N + DHHN2016 height, as the file states it.
+    wkt = CRS("EPSG:25832+7837").to_wkt("WKT1_GDAL")
+    return make_las(tmp_path / "in.las", epsg=None, wkt=wkt)
+
+
+def test_a_horizontal_source_crs_keeps_the_files_height_system(tmp_path):
+    out = tmp_path / "o"
+    assert run_tool(_utm32_dhhn2016(tmp_path), out, "--source-crs", "25832") == 0
+    meta, las = _out(out)
+    crs = las.header.parse_crs()
+    assert crs.is_compound and crs.sub_crs_list[0].to_epsg() == 25832
+    assert "DHHN2016" in crs.sub_crs_list[1].name
+    assert meta["crs"]["source"] == "source_crs"
+
+
+def test_a_compound_source_crs_replaces_the_files_height_system(tmp_path):
+    out = tmp_path / "o"
+    assert run_tool(_utm32_dhhn2016(tmp_path), out, "--source-crs", "EPSG:25832+5783") == 0
+    crs = _out(out)[1].header.parse_crs()
+    assert "DHHN92" in crs.sub_crs_list[1].name

@@ -5,6 +5,9 @@
 Rewritten in Python (the 1.2.1 R code stays in `src/`, its image in `Dockerfile.r-1.2.1`).
 
 ### Fixed
+- A `--source-crs` with only a horizontal CRS kept nothing of the file's height system; the file's vertical
+  CRS now stays (e.g. `--source-crs 25832` on an ETRS89 / UTM 32N + DHHN2016 file gives the same compound).
+  A compound `--source-crs` (e.g. `EPSG:25832+5783`) still replaces it.
 - A CRS that puts the data at sea stops the run, whether given with `--source-crs` or read from the file
   (0.05 degree coastal buffer). A file CRS that is also outside its area of use still falls back to local,
   so local scans with a stale UTM tag keep working.

@@ -56,6 +56,7 @@ Rewritten in Python (the 1.2.1 R code stays in `src/`, its image in `Dockerfile.
   `crs.repairs`, and the WKT is still used unless `--source-crs` says otherwise (cases H1, H2, I3).
 
 ### Added
+- The convex hull of local data, in local coordinates (`NAME_convex_hull_local.GeoJSON`); it was not written before.
 - Input rejection with one clear sentence and no output (3DT-2048, 3DT-2585).
 - CRS reader:
   - reads WKT records with the bit unset, WKT in EVLRs, GeoKeys next to an empty WKT, user-defined GeoKeys and GeoTIFF citations;

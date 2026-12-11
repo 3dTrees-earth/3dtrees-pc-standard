@@ -117,6 +117,7 @@ def test_end_to_end_1368_pattern_keeps_coordinates(tmp_path):
     assert "EPSG:31983" in meta["after_standardization"]["crs"]
     assert meta["after_standardization"]["bbox"] == meta["before_standardization"]["bbox"]
     assert os.path.exists(out / "a_convex_hull_wgs84.GeoJSON")
+    assert not os.path.exists(out / "a_convex_hull_local.GeoJSON")
 
 
 def test_user_defined_wgs84_ellipsoid_tie_broken_by_area_of_use(tmp_path):

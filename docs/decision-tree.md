@@ -89,7 +89,7 @@ No CRS, and the header-bounds centre lies within 100 km of radius 6371 km (and `
 
 - Coordinates are kept unchanged and LOCAL_CS["Local coordinates (metres)"] is written.
 - Repair: "No usable CRS: coordinates kept unchanged and marked as local (LOCAL_CS, metres)."
-- No hull GeoJSON is written.
+- The hull GeoJSON is in local coordinates (`NAME_convex_hull_local.GeoJSON`, `crs` = that LOCAL_CS).
 
 ## 9. Conversion (`convert.plan`), only with a usable CRS
 
@@ -139,7 +139,7 @@ The statistics of `after_standardization` are computed in this pass, on the writ
 - `NAME.laz`
 - `NAME.json`: before/after statistics plus `tool_version`, `crs`, `repairs`, `conversion`, `resources`, `steps`
 - `NAME.log.jsonl`
-- `NAME_convex_hull_wgs84.GeoJSON`: only when the CRS is usable (not local)
+- `NAME_convex_hull_wgs84.GeoJSON` when the CRS is usable, else `NAME_convex_hull_local.GeoJSON`
 
 # Collection mode (`collection.run_collection`)
 

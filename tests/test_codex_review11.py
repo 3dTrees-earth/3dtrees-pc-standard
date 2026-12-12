@@ -82,3 +82,25 @@ def test_local_never_stops_on_a_bad_target_or_broken_geokeys(tmp_path):
     assert json.load(open(out / "a.json"))["crs"]["epsg"] is None
     a, b = laspy.read(p), laspy.read(out / "a.laz")
     np.testing.assert_array_equal(np.asarray(b.x), np.asarray(a.x))
+
+
+def _std(tmp_path, name, *flags, **kw):
+    p = make_las(tmp_path / f"{name}.las", **kw)
+    out = tmp_path / f"s_{name}"
+    assert run_tool(p, out, *flags) == 0
+    return out / f"{name}.laz"
+
+
+def test_collection_with_a_target_checks_the_height_system(tmp_path):
+    w = pyproj.CRS("EPSG:25832+7837").to_wkt("WKT1_GDAL")
+    plain = _std(tmp_path, "a")
+    comp = _std(tmp_path, "b", pf=6, version="1.4", wkt=w, x0=413020.0)
+    for case, tiles, target, ok in (("c1", [plain], "EPSG:25832+7837", False),
+                                    ("c2", [plain, comp], "25832", False),
+                                    ("c3", [comp], "EPSG:25832+7837", True)):
+        folder = tmp_path / case
+        folder.mkdir()
+        for t in tiles:
+            shutil.copy(t, folder / t.name)
+        rc = run_tool(folder, tmp_path / f"o_{case}", "--target-crs", target, method="collection")
+        assert (rc == 0) is ok, case

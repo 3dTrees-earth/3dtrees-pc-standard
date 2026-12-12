@@ -272,6 +272,33 @@ def run_collection(f: str, output_folder: str, approx_lon, approx_lat, res: Reso
             if off:
                 gate_errors.append(f"Tiles not in the target CRS {_cr.label(_t)}: {', '.join(off)} (run the single-file "
                                    "step with --target-crs first).")
+            # the height system is part of the target: a tile without it, or with another, is not in it
+            tv = _cr.vertical_of(_t)
+            def _v(c):
+                # c.pj is the horizontal part; the full CRS (with its height system) is in the WKT
+                try:
+                    import pyproj as _pp
+                    full = _pp.CRS.from_wkt(c.wkt)
+                except Exception:  # noqa: BLE001
+                    return None
+                return full.sub_crs_list[1] if full.is_compound else None
+            def _same_v(a, b):
+                if a is None or b is None:
+                    return a is None and b is None
+                return a.datum is not None and b.datum is not None and a.datum.name == b.datum.name and \
+                    abs(a.axis_info[0].unit_conversion_factor - b.axis_info[0].unit_conversion_factor) < 1e-9
+            if tv is not None:
+                # the tool writes metric heights: compare with the target's datum in metres
+                voff = [nm for nm, c in geo_ if nm not in off and not (_v(c) is not None and _v(c).datum is not None
+                        and tv.datum is not None and _v(c).datum.name == tv.datum.name)]
+                if voff:
+                    gate_errors.append(f"Tiles without the target's height system {tv.name}: {', '.join(voff)}.")
+            elif not off:
+                vs = [(nm, _v(c)) for nm, c in geo_]
+                vdiff = [nm for nm, v in vs[1:] if not _same_v(v, vs[0][1])]
+                if vdiff:
+                    gate_errors.append(f"The tiles do not share one height system ({vs[0][0]}: "
+                                       f"{vs[0][1].name if vs[0][1] is not None else 'none'}; differing: {', '.join(vdiff)}).")
     homogeneous_crs = not gate_errors
 
     # 2) attribute names

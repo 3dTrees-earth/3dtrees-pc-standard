@@ -126,7 +126,9 @@ def plan(crs, mins, maxs, vertical=None) -> Conversion | None:
     centre = [(a + b) / 2 for a, b in zip(mins, maxs)]
     if crs.is_geographic:
         lon, lat = centre[0], centre[1]
-        if not crs.equals(pyproj.CRS.from_epsg(4326), ignore_axis_order=True):
+        pm = crs.prime_meridian
+        unit = crs.axis_info[0].unit_name.lower() if crs.axis_info else "degree"
+        if (pm is not None and abs(pm.longitude) > 1e-12) or "degree" not in unit:
             # another prime meridian or angle unit: the UTM zone comes from the WGS 84 position
             try:
                 from . import crsread

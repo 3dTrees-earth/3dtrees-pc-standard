@@ -156,6 +156,12 @@ def is_valid_wgs84_point(lon, lat) -> bool:
     return math.isfinite(lon) and math.isfinite(lat) and -180 <= lon <= 180 and -90 <= lat <= 90
 
 
+def _base_geocentric(ci) -> bool:
+    h = ci.exact or ci.horizontal
+    h = h.source_crs if h is not None and h.is_bound else h
+    return bool(h is not None and h.is_geocentric)
+
+
 def run_collection(f: str, output_folder: str, approx_lon, approx_lat, res: Resources,
                    source_crs: str | None = None, log=None) -> None:
     files = list_las_files(f)
@@ -184,6 +190,10 @@ def run_collection(f: str, output_folder: str, approx_lon, approx_lat, res: Reso
             if hard or (soft and not _is_std130_output(hdr)):
                 _ci = None
         _ci, _notes = crsread.resolve(_ci, source_crs, hdr.mins, hdr.maxs)
+        if source_crs and _ci is not None and _base_geocentric(_ci):
+            from .validate import Rejected as _Rj
+            raise _Rj(f"{os.path.basename(file)}: Earth-centred tiles are not summarised directly; run the "
+                      "single-file step first (it converts them to UTM).")
         if _ci is not None and _ci.reproject_to is not None:
             # The collection step summarises files as they are; it does not reproject (the
             # single-file step does). The tile keeps its own CRS, so the gate sees it.

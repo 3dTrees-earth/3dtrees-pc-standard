@@ -42,6 +42,7 @@ class CrsInfo:
     ellipsoidal_z: bool = False  # the definition has an ellipsoidal height axis (3D geographic/projected, ECEF)
     z_axis: object = None       # (unit factor, direction) of that third axis, when there is one
     defined: object = None      # the CRS as parsed (3D axes kept), for the EPSG check of 3D definitions
+    height_unit: object = None  # unit factor the GeoKeys declare for heights without a height system
 
     @property
     def name(self) -> str:
@@ -721,6 +722,11 @@ def _check_heights(file_info, src):
     gv = vertical_of(src)
     if gv is None:
         return
+    if file_info.height_unit is not None and vertical_of(file_info) is None and \
+            abs(gv.axis_info[0].unit_conversion_factor - file_info.height_unit) > 1e-9:
+        raise Rejected(f"The file declares its heights in {'metres' if file_info.height_unit == 1.0 else 'feet'}; "
+                       f"the given CRS names {gv.name} in {gv.axis_info[0].unit_name}. Give the horizontal CRS "
+                       "alone, or a height system in the file's unit.")
     if _geogcs_angle_unit_is_meter(file_info.raw or "") and "VERT_CS" in (file_info.raw or "").upper():
         # a RIEGL "Meter" WKT repaired to its 2D EPSG code had a VERT_CS (ellipsoidal heights)
         raise Rejected(f"The file's WKT names its own height system; the given CRS names {gv.name}. Converting "
@@ -966,7 +972,7 @@ def _meter_repair_mismatch(info):
     if not _geogcs_angle_unit_is_meter(raw):
         return None
     pyproj = _pyproj()
-    for m in re.finditer(r"(?i)TOWGS84\[([^\]]*)\]", raw):
+    for m in re.finditer(r"(?i)TOWGS84\s*\[([^\]]*)\]", raw):
         if any(abs(float(x)) > 1e-12 for x in re.findall(r"-?\d+(?:\.\d*)?(?:[eE][-+]?\d+)?", m.group(1))):
             return "its WKT has the \"Meter\" angle unit and a datum shift (TOWGS84); it cannot be repaired safely"
     i = raw.upper().find("GEOGCS[")
@@ -1040,6 +1046,17 @@ def check_geokeys_with_source(hdr, info, role="file's CRS"):
     def stop(why):
         raise Rejected(f"The {role} is not supported for --source-crs: its GeoKeys declare {why}. Give the EPSG "
                        "code of a metric, feet, degree or Earth-centred CRS (optionally + an EPSG height system).")
+    if info is None:
+        centre0 = ((hdr.mins[0] + hdr.maxs[0]) / 2, (hdr.mins[1] + hdr.maxs[1]) / 2)
+        try:
+            info = _geokeys_info(gk, [], centre0, explicit=True)  # e.g. "EPSG: 4805" the 1.3.0 reader misses
+        except Exception:  # noqa: BLE001
+            info = None
+    if info is not None and info.source == "file_citation":
+        centre0 = ((hdr.mins[0] + hdr.maxs[0]) / 2, (hdr.mins[1] + hdr.maxs[1]) / 2)
+        again = _geokeys_info(gk, list(info.repairs), centre0, explicit=True)
+        if again is not None:
+            info = again
     for key, ok, what in ((3076, _LINEAR_OK, "a linear unit"), (2052, _LINEAR_OK, "a linear unit"),
                           (4099, _LINEAR_OK, "a height unit"), (2054, _ANGULAR_OK, "an angular unit")):
         v = gk.value(key)
@@ -1070,14 +1087,9 @@ def check_geokeys_with_source(hdr, info, role="file's CRS"):
             h_ = _base(info.exact or info.horizontal)
             if h_.is_projected and abs(h_.axis_info[0].unit_conversion_factor - f_) > 1e-9:
                 stop(f"heights in metres while its map coordinates are in {h_.axis_info[0].unit_name}")
-    if info is None:
-        centre = ((hdr.mins[0] + hdr.maxs[0]) / 2, (hdr.mins[1] + hdr.maxs[1]) / 2)
-        try:
-            info = _geokeys_info(gk, [], centre, explicit=True)  # e.g. "EPSG: 4805" the 1.3.0 reader misses
-        except Exception:  # noqa: BLE001
-            info = None
-        if info is None and (vcrs is not None or (gk.value(3076) not in (None, 0, 9001))):
-            stop("a height system or unit but no horizontal CRS the tool can read")
+            info.height_unit = f_
+    if info is None and any(gk.value(k) not in (None, 0) for k in (4096, 4099, 3076, 2052, 2054)):
+        stop("units or a height system but no horizontal CRS the tool can read")
     lunit = gk.value(3076) or gk.value(2052)
     if lunit not in (None, 0) and info is not None:
         f_ = {9001: 1.0, 9002: 0.3048, 9003: 0.3048006096012192}[int(lunit)]
@@ -1100,11 +1112,6 @@ def check_geokeys_with_source(hdr, info, role="file's CRS"):
                 info.exact = info.horizontal = exact  # keep the datum shift
         except Exception:  # noqa: BLE001
             stop("a height system that cannot be combined with the WKT's CRS")
-    if info is not None and info.source == "file_citation":
-        centre = ((hdr.mins[0] + hdr.maxs[0]) / 2, (hdr.mins[1] + hdr.maxs[1]) / 2)
-        again = _geokeys_info(gk, list(info.repairs), centre, explicit=True)
-        if again is not None:
-            info = again
     if info is not None and info.source in ("file_geokeys", "file_citation") and vertical_of(info) is None \
             and _vertical_code(gk) is not None and info.exact is not info.horizontal:
         stop("a height system next to a CRS that is not an exact EPSG definition")

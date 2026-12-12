@@ -437,3 +437,53 @@ def test_meter_wkt_with_a_datum_shift_stops(tmp_path):
     e, n = pyproj.Transformer.from_crs(25832, 31467, always_xy=True).transform(413000, 5318000)
     p = make_las(tmp_path / "a.las", pf=6, version="1.4", wkt=w, x0=e, y0=n)
     assert run_tool(p, tmp_path / "o", "--source-crs", "25832") == 1
+
+
+# review 8 ------------------------------------------------------------------------------------
+def test_metre_height_key_against_a_feet_height_system_stops(tmp_path, capsys):
+    w = pyproj.CRS(26918).to_wkt("WKT1_GDAL")
+    p = _wkt_keys(tmp_path, "a.las", w, [(3072, 0, 1, 26918), (4099, 0, 1, 9001)])
+    assert run_tool(p, tmp_path / "o", "--source-crs", "8774") == 1
+    assert "declares its heights in metres" in capsys.readouterr().err
+
+
+def test_nad27_at_a_zone_boundary_keeps_the_130_zone(tmp_path):
+    # no flag: Greenwich degree CRSs pick the UTM zone from the raw longitude, as in 1.3.0
+    p = make_las(tmp_path / "a.las", pf=6, version="1.4", wkt=pyproj.CRS(4267).to_wkt("WKT1_GDAL"),
+                 x0=-90.0000001, y0=40.0, z0=200, extent=0.00001, scale=(1e-8, 1e-8, 0.001), offset=(-91.0, 39.0, 0))
+    out = tmp_path / "o"
+    assert run_tool(p, out) == 0
+    lon = -90.0000001 + 0.000005
+    zone = int((lon + 180) // 6) % 60 + 1
+    assert json.load(open(out / "a.json"))["crs"]["epsg"] == 26700 + zone
+
+
+def test_raw_ecef_tiles_in_collection_with_a_source_crs_stop(tmp_path):
+    X, Y, Z = pyproj.Transformer.from_crs(4979, 4978, always_xy=True).transform(7.85, 47.99, 300.0)
+    d = tmp_path / "tiles"
+    d.mkdir()
+    make_las(d / "a.las", pf=6, version="1.4", wkt=pyproj.CRS.from_epsg(4978).to_wkt("WKT1_GDAL"), x0=X, y0=Y, z0=Z)
+    assert run_tool(d, tmp_path / "c", "--source-crs", "32632", method="collection") == 1
+
+
+def test_spaced_citation_still_gets_the_unit_checks(tmp_path):
+    asc = b"EPSG: 2272|\0"
+    keys = geokeys((1024, 0, 1, 1), (3072, 0, 1, 32767), (3073, 34737, len(asc), 0), (4099, 0, 1, 9001))
+    vlrs = (laspy.VLR("LASF_Projection", 34735, "", keys), laspy.VLR("LASF_Projection", 34737, "", asc))
+    p = make_las(tmp_path / "a.las", epsg=None, vlrs=vlrs, x0=2690000, y0=235000, z0=100, extent=100)
+    assert run_tool(p, tmp_path / "o", "--source-crs", "2272") == 1
+
+
+def test_unit_keys_without_a_horizontal_crs_stop(tmp_path):
+    keys = [(3076, 0, 1, 9001), (4099, 0, 1, 9001)]
+    p = make_las(tmp_path / "a.las", epsg=None, x0=2690000, y0=235000,
+                 vlrs=(laspy.VLR("LASF_Projection", 34735, "", geokeys((1024, 0, 1, 1), *keys)),))
+    assert run_tool(p, tmp_path / "o", "--source-crs", "2272") == 1
+
+
+def test_meter_wkt_with_a_spaced_datum_shift_stops(tmp_path):
+    w = pyproj.CRS(5677).to_wkt("WKT1_GDAL").replace('AUTHORITY["EPSG","6314"]]', 'TOWGS84 [100,200,300,0,0,0,0],AUTHORITY["EPSG","6314"]]', 1)
+    w = w.replace('UNIT["degree",0.0174532925199433,AUTHORITY["EPSG","9122"]]', 'UNIT["Meter",1]', 1)
+    e, n = pyproj.Transformer.from_crs(25832, 31467, always_xy=True).transform(413000, 5318000)
+    p = make_las(tmp_path / "a.las", pf=6, version="1.4", wkt=w, x0=e, y0=n)
+    assert run_tool(p, tmp_path / "o", "--source-crs", "25832") == 1

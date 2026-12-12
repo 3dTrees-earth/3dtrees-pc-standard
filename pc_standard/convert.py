@@ -103,9 +103,11 @@ def _target_for(crs, lon, lat):
     return pyproj.CRS.from_epsg(code), code
 
 
-def _vertical_in_metres(vertical):
+def _vertical_in_metres(vertical, find_epsg=False):
     """The same vertical datum with a metre axis (EPSG-identified when it exists), and the factor
-    that turns the input's height values into metres."""
+    that turns the input's height values into metres. ``find_epsg`` (--source-crs only): when the
+    name does not identify it, search the EPSG height systems of that datum in metres (e.g. NGVD29
+    height (ftUS) -> 7968), so the output stays an EPSG height system."""
     pyproj = geo._pyproj()
     axis = vertical.axis_info[0] if vertical.axis_info else None
     factor = axis.unit_conversion_factor if axis else 1.0
@@ -114,7 +116,37 @@ def _vertical_in_metres(vertical):
     from pyproj.crs import VerticalCRS
     metric = VerticalCRS(name=vertical.name.replace(" (ftUS)", "").replace(" (ft)", ""), datum=vertical.datum)
     code = metric.to_epsg(min_confidence=70)
+    if not code and find_epsg:
+        code = _metric_vertical_code(vertical.datum.name if vertical.datum else "")
     return (pyproj.CRS.from_epsg(code) if code else metric), factor
+
+
+_METRIC_VERTICAL = {}
+
+
+def _metric_vertical_code(datum_name):
+    """EPSG code of a height system (up, metres) on the named vertical datum, or None."""
+    if datum_name in _METRIC_VERTICAL:
+        return _METRIC_VERTICAL[datum_name]
+    pyproj = geo._pyproj()
+    found = None
+    try:
+        from pyproj.database import query_crs_info
+        from pyproj.enums import PJType
+        for ci in query_crs_info(auth_name="EPSG", pj_types=[PJType.VERTICAL_CRS]):
+            try:
+                c = pyproj.CRS.from_epsg(int(ci.code))
+                ax = c.axis_info[0]
+                if c.datum is not None and c.datum.name == datum_name and (ax.direction or "").lower() == "up" \
+                        and abs(ax.unit_conversion_factor - 1.0) < 1e-12:
+                    found = int(ci.code)
+                    break
+            except Exception:  # noqa: BLE001
+                continue
+    except Exception:  # noqa: BLE001
+        found = None
+    _METRIC_VERTICAL[datum_name] = found
+    return found
 
 
 def plan(crs, mins, maxs, vertical=None, wgs84_zone=False) -> Conversion | None:
@@ -160,7 +192,7 @@ def plan(crs, mins, maxs, vertical=None, wgs84_zone=False) -> Conversion | None:
     target, code = _target_for(crs, lon, lat)
     vertical_out = None
     if vertical is not None and kind != "geocentric":
-        vertical_out, v_factor = _vertical_in_metres(vertical)
+        vertical_out, v_factor = _vertical_in_metres(vertical, find_epsg=wgs84_zone)
         z_factor = v_factor          # Z follows its own unit, not the horizontal one
     horizontal_target = target
     if vertical_out is not None:
@@ -194,10 +226,11 @@ def plan_reproject(file_info, given, mins, maxs) -> Conversion:
     Earth-centred or feet given CRS ends in its UTM zone (metric output, as for every converted
     input); a projected metric one is the target itself.
 
-    Heights: a height system the file names stays (in metres; a given one of the same datum in other
-    units only changes the unit). Without one, Z of an Earth-centred or 3D geographic file is
-    ellipsoidal (a given height system is not applied, no datum transformation is done); otherwise a
-    given height system labels Z, read in its unit."""
+    Heights (metric output): a height system the file names stays, converted to metres of the same
+    datum (EPSG-identified). Without one, Z of an Earth-centred or 3D geographic file is ellipsoidal (a
+    given height system of another datum stops earlier); otherwise a given height system labels Z,
+    read in its unit and converted to metres. Also used with the file's own CRS as target when only
+    the height unit must change."""
     pyproj = geo._pyproj()
     from . import crsread
     from .validate import Rejected
@@ -222,7 +255,7 @@ def plan_reproject(file_info, given, mins, maxs) -> Conversion:
         # the file's height system and unit stay, as on the path without reprojection (consistent
         # tiles); only a given height system of the same datum in another unit converts Z into it
         # metric output (as every converted input): the file's height datum, in metres
-        vertical_out, z_factor = _vertical_in_metres(fv)
+        vertical_out, z_factor = _vertical_in_metres(fv, find_epsg=True)
         if gv is not None and not (fv.datum and gv.datum and fv.datum.name == gv.datum.name):
             height_note = f"; heights kept in {vertical_out.name} (the given {gv.name} would need a datum transformation)"
     elif ellipsoidal:
@@ -232,7 +265,7 @@ def plan_reproject(file_info, given, mins, maxs) -> Conversion:
         if src_b.is_projected and src_b.axis_info and "foot" in (src_b.axis_info[0].unit_name or "").lower():
             z_factor = src_b.axis_info[0].unit_conversion_factor
         if gv is not None:
-            vertical_out, z_factor = _vertical_in_metres(gv)
+            vertical_out, z_factor = _vertical_in_metres(gv, find_epsg=True)
     target = final_h
     if vertical_out is not None:
         from pyproj.crs import CompoundCRS

@@ -192,6 +192,12 @@ def decide_crs(hdr, source_crs, log=None):
                     log.warn(f"CRS {crs_info.name} not usable: {p}")
             crs_info = None
     crs_info, crs_notes = crsread.resolve(crs_info, source_crs, hdr.mins, hdr.maxs)
+    out_v = crsread.vertical_of(crs_info) if crs_info is not None else None
+    if declared_h is not None and out_v is not None and \
+            abs(out_v.axis_info[0].unit_conversion_factor - declared_h) > 1e-9:
+        raise Rejected(f"The file's GeoKeys declare heights in {'metres' if declared_h == 1.0 else 'feet'}; the given "
+                       f"CRS names {out_v.name} in {out_v.axis_info[0].unit_name}. Give a height system in the file's "
+                       "height unit, or the horizontal CRS alone.")
     if declared_h is not None and crs_info is not None and crsread.vertical_of(crs_info) is None:
         # the GeoKeys declare the height unit (e.g. metres): a given CRS in another unit would rescale Z
         h_ = crsread._base(crs_info.exact or crs_info.horizontal)
@@ -411,6 +417,9 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
         else:
             conv = convert.plan(crs_info.horizontal, (xr[0], yr[0], zr[0]), (xr[1], yr[1], zr[1]), vertical,
                                 wgs84_zone=bool(source_crs))
+            if conv is None and source_crs and crsread._height_not_metric(crs_info):
+                # metric output with --source-crs: a height system in feet becomes metres of its datum
+                conv = convert.plan_reproject(crs_info, crs_info, (xr[0], yr[0], zr[0]), (xr[1], yr[1], zr[1]))
         if conv is not None:
             log.warn(conv.method)
             tgt = conv.target

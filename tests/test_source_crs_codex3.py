@@ -538,3 +538,43 @@ def test_every_output_with_a_source_crs_has_metric_heights(tmp_path):
     assert crs.sub_crs_list[1].axis_info[0].unit_conversion_factor == 1.0
     np.testing.assert_allclose(z, np.asarray(a.z) * 0.3048006096, rtol=0, atol=0.002)
     np.testing.assert_allclose(x, np.asarray(a.x), rtol=0, atol=0.0015)
+
+
+# review 10 -----------------------------------------------------------------------------------
+def test_given_feet_height_system_ends_metric_on_every_path(tmp_path):
+    zs = []
+    for name, kw in (("t1", {"epsg": 26918}), ("t2", {"epsg": 32618}), ("t3", {"epsg": None})):
+        p = make_las(tmp_path / f"{name}.las", x0=486300, y0=4422200, z0=100, extent=50, **kw)
+        assert run_tool(p, tmp_path / name, "--source-crs", "EPSG:26918+6360") == 0
+        x, y, z, crs = pts(tmp_path / name / f"{name}.laz")
+        assert crs.sub_crs_list[1].to_epsg() == 5703, name
+        zs.append(float(np.mean(z)))
+    assert max(zs) - min(zs) < 0.01 and abs(zs[0] - 105 * 0.3048006096) < 2
+
+
+def test_ngvd29_feet_becomes_its_epsg_metre_system_and_collects(tmp_path):
+    p = make_las(tmp_path / "a.las", pf=6, version="1.4", wkt=pyproj.CRS("EPSG:26918+5702").to_wkt("WKT1_GDAL"),
+                 x0=486300, y0=4422200, z0=100, extent=50)
+    assert run_tool(p, tmp_path / "s", "--source-crs", "26918") == 0
+    crs = pts(tmp_path / "s" / "a.laz")[3]
+    assert crs.sub_crs_list[1].to_epsg() == 7968
+    d = tmp_path / "tiles"
+    d.mkdir()
+    os.replace(tmp_path / "s" / "a.laz", d / "a.laz")
+    assert run_tool(d, tmp_path / "c", "--source-crs", "26918", method="collection") == 0
+
+
+def test_relabel_to_geokeys_horizontal_with_a_wkt_feet_height_ends_metric(tmp_path):
+    p = _wkt_keys(tmp_path, "a.las", pyproj.CRS("EPSG:32618+6360").to_wkt("WKT1_GDAL"), [(3072, 0, 1, 26918)])
+    out = tmp_path / "o"
+    assert run_tool(p, out, "--source-crs", "26918") == 0
+    a, (x, y, z, crs) = laspy.read(p), pts(out / "a.laz")
+    np.testing.assert_allclose(z, np.asarray(a.z) * 0.3048006096, rtol=0, atol=0.002)
+
+
+def test_stale_horizontal_declared_heights_against_a_given_feet_system_stop(tmp_path):
+    for i, (keys, given) in enumerate((([(3072, 0, 1, 26918), (4099, 0, 1, 9001)], "8774"),
+                                       ([(3072, 0, 1, 26918), (4096, 0, 1, 5703)], "2272"))):
+        p = make_las(tmp_path / f"a{i}.las", epsg=None, x0=2690000, y0=235000, z0=100, extent=100,
+                     vlrs=(laspy.VLR("LASF_Projection", 34735, "", geokeys((1024, 0, 1, 1), *keys)),))
+        assert run_tool(p, tmp_path / f"o{i}", "--source-crs", given) == 1, given

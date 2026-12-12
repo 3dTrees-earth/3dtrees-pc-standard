@@ -1087,6 +1087,9 @@ def check_geokeys_with_source(hdr, info, role="file's CRS"):
         if not vcrs.is_vertical:
             stop(f"the height system code {vk}, which is not a height system")
         _check_vertical(vcrs, role, f"EPSG:{vk}")
+        if info is not None and (info.source != "file_wkt" or vertical_of(info) is None):
+            # declared by the GeoKeys and not overruled by a WKT height system; kept if the CRS is dropped
+            info.height_unit = vcrs.axis_info[0].unit_conversion_factor
     hunit = gk.value(4099)
     if hunit not in (None, 0):
         f_ = {9001: 1.0, 9002: 0.3048, 9003: 0.3048006096012192}[int(hunit)]

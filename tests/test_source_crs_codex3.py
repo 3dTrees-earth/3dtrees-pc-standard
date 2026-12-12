@@ -240,3 +240,14 @@ def test_persistent_cleanup_failure_still_restores(tmp_path, monkeypatch):
     monkeypatch.undo()
     after = {n: open(out / n, "rb").read() for n in os.listdir(out) if n != "a.log.jsonl" and os.path.isfile(out / n)}
     assert after == before
+
+
+RIEGL_543 = 'COMPD_CS["WGS84 / UTM zone 30N",PROJCS["WGS84 / UTM zone 30N",GEOGCS["WGS84 / UTM zone 30N",DATUM["WGS84",SPHEROID["WGS84",6378137.000,298.257223563,AUTHORITY["EPSG","7030"]],AUTHORITY["EPSG","6326"]],PRIMEM["Greenwich",0.0000000000000000,AUTHORITY["EPSG","8901"]],UNIT["Meter",1.00000000000000000000,AUTHORITY["EPSG","9001"]],AUTHORITY["EPSG","32630"]],PROJECTION["Transverse_Mercator",AUTHORITY["EPSG","9807"]],PARAMETER["latitude_of_origin",0.0000000000000000],PARAMETER["central_meridian",-3.0000000000000000],PARAMETER["scale_factor",0.9996000000000000],PARAMETER["false_easting",500000.000],PARAMETER["false_northing",0.000],UNIT["Meter",1.00000000000000000000,AUTHORITY["EPSG","9001"]],AXIS["Easting",EAST],AXIS["Northing",NORTH],AUTHORITY["EPSG","32630"]],VERT_CS["Ellipsoidal Heights",VERT_DATUM["Ellipsoidal Heights",2002],UNIT["Meter",1.00000000000000000000,AUTHORITY["EPSG","9001"]],AXIS["Height",UP]],AUTHORITY["EPSG","32630"]]'
+
+
+def test_real_riegl_meter_wkt_passes_the_check(tmp_path):
+    # dataset 543 (ICOS ES-LMa): odd names, "Meter" angle unit, ellipsoidal VERT_CS; must stay accepted
+    p = make_las(tmp_path / "a.las", pf=6, version="1.4", wkt=RIEGL_543, x0=263000, y0=4424700, z0=310)
+    out = tmp_path / "o"
+    assert run_tool(p, out, "--source-crs", "32630") == 0
+    assert json.load(open(out / "a.json"))["crs"]["epsg"] == 32630

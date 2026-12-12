@@ -962,11 +962,38 @@ def _meter_repair_mismatch(info):
         return "its WKT with the \"Meter\" angle unit cannot be checked against its EPSG code"
     if claimed is None:
         return "its WKT with the \"Meter\" angle unit names no EPSG code"
-    g = given.sub_crs_list[0] if given.is_compound else given
-    c = claimed.sub_crs_list[0] if claimed.is_compound else claimed
-    if not _equivalent(_base(g), c):
-        return f"its WKT (with the \"Meter\" angle unit) is not the same CRS as EPSG:{info.epsg}, the code it claims"
-    return None
+    g = _base(given.sub_crs_list[0] if given.is_compound else given)
+    c = _base(claimed.sub_crs_list[0] if claimed.is_compound else claimed)
+    if _equivalent(g, c) or _same_definition(g, c):
+        return None
+    return f"its WKT (with the \"Meter\" angle unit) is not the same CRS as EPSG:{info.epsg}, the code it claims"
+
+
+def _same_definition(g, c) -> bool:
+    """Name-agnostic comparison (RIEGL writers use odd datum/CRS names): kind, ellipsoid, prime
+    meridian, projection method and parameter values in SI units, and the axis unit."""
+    try:
+        if (g.is_projected, g.is_geographic) != (c.is_projected, c.is_geographic):
+            return False
+        ge, ce = g.ellipsoid, c.ellipsoid
+        if abs(ge.semi_major_metre - ce.semi_major_metre) > 1e-3 or abs(ge.inverse_flattening - ce.inverse_flattening) > 1e-6:
+            return False
+        gpm, cpm = g.prime_meridian, c.prime_meridian
+        if abs(gpm.longitude * gpm.unit_conversion_factor - cpm.longitude * cpm.unit_conversion_factor) > 1e-12:
+            return False
+        if abs(g.axis_info[0].unit_conversion_factor - c.axis_info[0].unit_conversion_factor) > 1e-12:
+            return False
+        if g.is_projected:
+            go, co = g.coordinate_operation, c.coordinate_operation
+            if go is None or co is None or (go.method_code or go.method_name) != (co.method_code or co.method_name):
+                return False
+            gp = {(p.code or p.name): p.value * p.unit_conversion_factor for p in go.params}
+            cp = {(p.code or p.name): p.value * p.unit_conversion_factor for p in co.params}
+            if set(gp) != set(cp) or any(abs(gp[k] - cp[k]) > 1e-9 * max(1.0, abs(cp[k])) for k in gp):
+                return False
+        return True
+    except Exception:  # noqa: BLE001
+        return False
 
 
 _LINEAR_OK = {9001, 9002, 9003}      # metre, foot, US survey foot

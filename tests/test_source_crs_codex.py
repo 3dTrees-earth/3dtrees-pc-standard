@@ -155,7 +155,7 @@ def test_p1_8_grads_file_stops_before_reprojection(tmp_path, capsys):
     w = pyproj.CRS.from_epsg(4807).to_wkt("WKT1_GDAL")  # NTF (Paris), grads
     p = make_las(tmp_path / "a.las", pf=6, version="1.4", wkt=w, x0=5.0, y0=49.0, z0=300, extent=0.001,
                  scale=(1e-7, 1e-7, 0.001), offset=(0, 0, 0))
-    assert run_tool(p, tmp_path / "o", "--target-crs", "4326") == 1
+    assert run_tool(p, tmp_path / "o", "--target-crs", "32631") == 1
     assert "angles are in grad" in capsys.readouterr().err
 
 

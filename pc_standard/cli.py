@@ -71,8 +71,8 @@ def build_parser() -> argparse.ArgumentParser:
                         "string, or 'local'. It replaces the file's CRS label (no reprojection). 'local' keeps the "
                         "coordinates as stored and never stops. The run stops if the CRS cannot fit the coordinates.")
     p.add_argument("--target-crs", "--target_crs", dest="target_crs", type=str, required=False, default=None,
-                   help="The CRS to deliver the points in (one per dataset): an EPSG code or WKT. Files in another "
-                        "CRS (after --source-crs) are reprojected into it; not metric -> its UTM zone. Not applied "
+                   help="The CRS to deliver the points in (one per dataset): a projected CRS in metres (EPSG code or WKT). Files in another "
+                        "CRS (after --source-crs) are reprojected into it. Not applied "
                         "with --source-crs local; a file with no usable CRS and no --source-crs stops.")
     return p
 

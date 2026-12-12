@@ -293,7 +293,7 @@ def test_kilometre_crs_does_not_label_either(tmp_path):
 def test_3d_feet_crs_with_metre_heights_stops(tmp_path, capsys):
     p = make_las(tmp_path / "a.las", pf=6, version="1.4", wkt=pyproj.CRS(2272).to_3d().to_wkt("WKT2_2019"),
                  x0=2690000, y0=235000, z0=100, extent=100)
-    assert run_tool(p, tmp_path / "o", "--target-crs", "2272") == 1
+    assert run_tool(p, tmp_path / "o", "--target-crs", "32618") == 1
     assert "height axis has another unit" in capsys.readouterr().err
 
 

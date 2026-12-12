@@ -261,6 +261,7 @@ def run_collection(f: str, output_folder: str, approx_lon, approx_lat, res: Reso
         if _tl:
             raise _Rj("The target CRS cannot be local coordinates.")
         if _t is not None:
+            _cr.check_target_metric(_t)
             th = _cr._base(_t.exact or _t.horizontal)
             off = [nm for nm, c in geo_ if c.pj is None or not _cr.same_horizontal(_cr._base(c.pj.sub_crs_list[0] if c.pj.is_compound else c.pj), th)]
             if off:

@@ -10,7 +10,8 @@
     with offsets keep their layout and pass the collection gate.
   - `--target-crs` (per dataset) names the CRS to deliver in. A file in another CRS (after `--source-crs`) is
     reprojected from its exact definition (a real TOWGS84 datum shift kept, no low-confidence EPSG guess); its
-    height system stays (in metres). A target in degrees, feet or Earth-centred ends in its UTM zone. Data
+    height system stays (in metres). The target must be a projected CRS in metres (degrees, feet or
+    Earth-centred targets stop: they would end in per-tile UTM zones). Data
     outside the target's area of use stop. A file with no usable CRS and no `--source-crs` stops (it cannot
     be reprojected). With `--source-crs local` the target is not applied. `--target-crs local` stops.
   - Both together: relabel first, then reproject into the target if it differs.

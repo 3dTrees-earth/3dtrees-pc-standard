@@ -545,6 +545,7 @@ def resolve(file_info, source_value, mins, maxs, target_value=None):
         raise Rejected("The target CRS cannot be 'local'; leave it out for local data.")
     _check_map_crs(tgt, "target CRS")
     tgt = check_supported(tgt, "target CRS")
+    check_target_metric(tgt)
     if effective is None:
         # A target asks for georeferenced output; without a known source it cannot be honoured.
         # Local data opt out explicitly with --source-crs local (the target is then not applied).
@@ -564,6 +565,21 @@ def resolve(file_info, source_value, mins, maxs, target_value=None):
         pass
     notes.append(f"The data are already in the target CRS {label_full(tgt)}.")
     return effective, notes
+
+
+def check_target_metric(tgt):
+    """--target-crs is one CRS for the whole dataset, so it must be the CRS the outputs are written in:
+    a projected CRS in metres. Degrees, feet or Earth-centred would end in a per-tile UTM zone, and the
+    tiles would then not share the requested CRS (Codex review 11.2)."""
+    from .validate import Rejected
+    base = _base(tgt.exact or tgt.horizontal)
+    ok = base is not None and base.is_projected and all(
+        abs((a.unit_conversion_factor or 0) - 1.0) < 1e-12 for a in base.axis_info[:2])
+    if not ok:
+        kind = ("geographic (degrees)" if base is not None and base.is_geographic else
+                "Earth-centred" if base is not None and base.is_geocentric else "not in metres")
+        raise Rejected(f"The target CRS {label_full(tgt)} is {kind}; give a projected CRS in metres "
+                       "(for example the UTM zone of the data, EPSG:326xx or EPSG:258xx).")
 
 
 def _check_map_crs(src, role):

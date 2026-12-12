@@ -111,11 +111,16 @@ def test_outside_the_given_crs_area_of_use_stops(tmp_path, capsys):
     assert os.listdir(out) == []
 
 
-def test_given_geographic_crs_ends_in_utm(tmp_path):
+def test_target_must_be_projected_in_metres(tmp_path, capsys):
+    # one CRS for the whole dataset: degrees, feet or Earth-centred would end in per-tile UTM zones
     p = make_las(tmp_path / "a.las", epsg=25832)
-    out = tmp_path / "o"
-    assert run_tool(p, out, "--target-crs", "4326") == 0
-    assert meta(out)["crs"]["epsg"] == 32632
+    for t in ("4326", "4978", "2272"):
+        assert run_tool(p, tmp_path / f"o{t}", "--target-crs", t) == 1, t
+    assert "give a projected CRS in metres" in capsys.readouterr().err
+    folder = tmp_path / "laz"
+    folder.mkdir()
+    make_las(folder / "a.las")
+    assert run_tool(folder, tmp_path / "c", "--target-crs", "4326", method="collection") != 0
 
 
 def test_conflict_answer_names_the_geokeys_crs_relabels(tmp_path):

@@ -408,7 +408,7 @@ def test_citation_only_with_a_space_is_read_with_a_source_crs(tmp_path):
     p = make_las(tmp_path / "a.las", epsg=None, vlrs=vlrs, x0=33.95267527, y0=44.93514279, z0=200, extent=0.001,
                  scale=(1e-8, 1e-8, 0.001), offset=(33.0, 44.0, 0))
     out = tmp_path / "o"
-    assert run_tool(p, out, "--target-crs", "4326") == 0
+    assert run_tool(p, out, "--target-crs", "32633") == 0
     assert json.load(open(out / "a.json"))["crs"]["epsg"] == 32633  # Ferro degrees -> 16.29 E
 
 
@@ -444,7 +444,7 @@ def test_meter_wkt_with_a_datum_shift_stops(tmp_path):
 def test_metre_height_key_against_a_feet_height_system_stops(tmp_path, capsys):
     w = pyproj.CRS(26918).to_wkt("WKT1_GDAL")
     p = _wkt_keys(tmp_path, "a.las", w, [(3072, 0, 1, 26918), (4099, 0, 1, 9001)])
-    assert run_tool(p, tmp_path / "o", "--target-crs", "8774") == 1
+    assert run_tool(p, tmp_path / "o", "--target-crs", "EPSG:26918+6360") == 1
     assert "declares its heights in metres" in capsys.readouterr().err
 
 

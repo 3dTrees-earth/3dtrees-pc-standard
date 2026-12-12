@@ -86,8 +86,8 @@ Then `--target-crs` (reproject, per dataset), on the CRS after the first step:
 | local (`--source-crs local`) | any | target not applied, local coordinates | … the target CRS is not applied … |
 | none (no source given, file CRS missing or not usable) | any | stop: cannot reproject without a source | — |
 | same as the target (pyproj equivalence) | map CRS | points stay; feet heights become metres of the same datum | The data are already in the target CRS … |
-| differs | map CRS | reprojected (exact definition) into the target; not metric → its UTM zone | CRS … differs from the target CRS …: reprojected to … |
-| any | `local`, height-only or engineering | stop | — |
+| differs | projected CRS in metres | reprojected (exact definition) into the target | CRS … differs from the target CRS …: reprojected to … |
+| any | `local`, height-only, engineering, geographic, Earth-centred or feet | stop | The target CRS … is …; give a projected CRS in metres … |
 
 Collection with `--target-crs`: every tile must already be in the target CRS, else STOP "Tiles not in the target CRS …: … (run the single-file step with --target-crs first)."; with `--source-crs local` the target is not applied.
 

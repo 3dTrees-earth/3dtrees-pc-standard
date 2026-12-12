@@ -103,16 +103,16 @@ def run_single(f: str, output_folder: str, min_density: int, log: RLogger,
     stage = None
 
     def _restore():
-        failed = False
         for p_ in kept:
-            src_ = os.path.join(aside, os.path.basename(p_))
             try:
-                if os.path.lexists(src_):
-                    os.replace(src_, p_)  # replaces whatever the failed run left there
+                os.replace(os.path.join(aside, os.path.basename(p_)), p_)  # over whatever the failed run left
             except OSError:
-                failed = True
-        if aside is not None and not failed:
-            shutil.rmtree(aside, ignore_errors=True)
+                pass  # the copy stays in the backup folder, which is then kept
+        if aside is not None:
+            try:
+                os.rmdir(aside)  # only when everything went back
+            except OSError:
+                pass
     try:
         for p_, msg in ((log_path, f"Log {log_path} already existed and has been removed."),
                         (metadata_path, f"Metadata {metadata_path} already existed and has been removed."),

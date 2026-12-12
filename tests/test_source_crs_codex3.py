@@ -184,7 +184,11 @@ def test_citation_epsg_code_read_directly():
 
         def value(self, key):
             return None
-    assert cr._from_citation(G())[0] == 4979
+    assert cr._from_citation(G(), explicit=True)[0] == 4979
+
+    class G2(G):
+        ascii = "WGS 84|EPSG: 4979|"
+    assert cr._from_citation(G2(), explicit=True)[0] == 4979
 
 
 def _ud_keys_units(linear=9001, angular=None, vertical=None):
@@ -251,3 +255,51 @@ def test_real_riegl_meter_wkt_passes_the_check(tmp_path):
     out = tmp_path / "o"
     assert run_tool(p, out, "--source-crs", "32630") == 0
     assert json.load(open(out / "a.json"))["crs"]["epsg"] == 32630
+
+
+# review 6: without --source-crs nothing changes ---------------------------------------------
+def test_no_flag_citation_lookup_unchanged():
+    import pc_standard.crsread as cr
+
+    class G:
+        ascii = "EPSG:2163|"
+
+        def value(self, key):
+            return None
+    explicit = cr._from_citation(G(), explicit=True)
+    assert explicit is not None and explicit[0] == 2163
+    plain = cr._from_citation(G())
+    assert plain is None or plain[0] in cr._epsg_names().values()  # 1.3.0 lookup
+
+
+def test_no_flag_collection_unchanged_for_a_custom_wkt(tmp_path):
+    tm9 = pyproj.CRS("+proj=tmerc +lat_0=0 +lon_0=9.123 +k=0.9996 +x_0=500000 +y_0=0 +datum=WGS84 +units=m +type=crs")
+    d = tmp_path / "tiles"
+    d.mkdir()
+    make_las(d / "a.las", pf=6, version="1.4", wkt=tm9.to_wkt("WKT1_GDAL"))
+    assert run_tool(d, tmp_path / "c", method="collection") == 0
+    c = json.load(open(tmp_path / "c" / "collection_summary.json"))["collection"]
+    assert abs(c["centroid"]["longitude"] - 7.8336) < 0.001  # 1.3.0 reads the near-match EPSG:32632
+
+
+def test_restore_keeps_the_backup_when_a_copy_cannot_go_back(tmp_path, monkeypatch):
+    p = make_las(tmp_path / "a.las", epsg=4326, x0=16.3, y0=48.2, z0=300, extent=0.001,
+                 scale=(1e-7, 1e-7, 0.001), offset=(0, 0, 0))
+    out = tmp_path / "o"
+    assert run_tool(p, out) == 0
+    old_json = open(out / "a.json", "rb").read()
+    with open(p, "r+b") as f:
+        f.seek(179)
+        f.write(struct.pack("<6d", 7.86, 7.85, 48.01, 48.0, 310.0, 300.0))
+    import pc_standard.single as single
+    real = os.replace
+
+    def flaky(a, b):
+        if ".previous." in str(a) and str(b).endswith("a.json"):
+            raise OSError(5, "EIO")
+        return real(a, b)
+    monkeypatch.setattr(single.os, "replace", flaky)
+    assert run_tool(p, out, "--source-crs", "32632") == 1
+    monkeypatch.undo()
+    kept = [q for q in out.iterdir() if q.name.startswith(".a.previous.")]
+    assert kept and open(kept[0] / "a.json", "rb").read() == old_json  # not deleted

@@ -184,13 +184,24 @@ def _epsg_names():
     return out
 
 
-def _from_citation(gk: GeoKeys):
+def _from_citation(gk: GeoKeys, explicit: bool = False):
     """A CRS named in the GeoTIFF citation: an EPSG CRS name or an "EPSG:nnnn" code.
 
     The citation keys (3073, 1026, 2049) are read first; some writers store the text in
-    GeoAsciiParams without a key pointing to it, so the whole text is read last."""
+    GeoAsciiParams without a key pointing to it, so the whole text is read last.
+    ``explicit`` (--source-crs only, 1.3.0 behaviour otherwise unchanged): an explicit EPSG code
+    anywhere in the citation wins over a CRS name, every EPSG code counts (not only one per name),
+    and "EPSG: 4979" with a space is read."""
     names = _epsg_names()
     texts = [gk.value(key) for key in (3073, 1026, 2049)] + [gk.ascii]
+    if explicit:
+        for txt in texts:
+            for m in re.finditer(r"(?i)\bepsg\s*[: ]\s*(\d{4,6})\b", str(txt or "")):
+                try:
+                    _pyproj().CRS.from_epsg(int(m.group(1)))
+                    return int(m.group(1)), m.group(0)
+                except Exception:  # noqa: BLE001
+                    pass
     for txt in texts:
         if not txt:
             continue
@@ -201,12 +212,8 @@ def _from_citation(gk: GeoKeys):
             if part.lower() in names:
                 return names[part.lower()], part
             code = re.fullmatch(r"(?i)epsg[: ]?(\d{4,6})", part)
-            if code:
-                try:
-                    _pyproj().CRS.from_epsg(int(code.group(1)))  # every EPSG code, not only one per name
-                    return int(code.group(1)), part
-                except Exception:  # noqa: BLE001
-                    pass
+            if code and int(code.group(1)) in names.values():
+                return int(code.group(1)), part
     return None
 
 
@@ -384,7 +391,7 @@ def _note_geokey_conflict(hdr, info: "CrsInfo") -> None:
         parts.append(f"the height EPSG:{keys_v} where the WKT names no height system")
     try:
         centre = ((hdr.mins[0] + hdr.maxs[0]) / 2, (hdr.mins[1] + hdr.maxs[1]) / 2)
-        alt = _geokeys_info(gk, [], centre)  # the full GeoKeys reader (EPSG, user-defined, citation)
+        alt = _geokeys_info(gk, [], centre, explicit=True)  # the full GeoKeys reader (EPSG, user-defined, citation)
         if alt is not None and vertical_of(alt) is None and _vertical_code(gk) is not None:
             alt = _finish(alt.source, _with_vertical(alt.horizontal, gk, []), list(alt.repairs), alt.raw, centre=centre)
     except Exception:  # noqa: BLE001
@@ -420,7 +427,7 @@ def read_crs(hdr) -> CrsInfo | None:
     return _geokeys_info(gk, repairs, centre)
 
 
-def _geokeys_info(gk, repairs, centre):
+def _geokeys_info(gk, repairs, centre, explicit=False):
     """The CRS the GeoKeys name: EPSG code, else a user-defined projection, else the citation."""
     pyproj = _pyproj()
     # 2) GeoKeys EPSG
@@ -447,7 +454,7 @@ def _geokeys_info(gk, repairs, centre):
             if ud_info.epsg is not None:
                 return ud_info
     # 4) citation text
-    c = _from_citation(gk)
+    c = _from_citation(gk, explicit)
     if c is not None:
         code, txt = c
         repairs.append(f"Took the CRS from the GeoTIFF citation \"{txt}\".")
@@ -1026,6 +1033,11 @@ def check_geokeys_with_source(hdr, info, role="file's CRS"):
             _pyproj().CRS.from_epsg(vk)
         except Exception:  # noqa: BLE001
             stop(f"the unknown height system code {vk}")
+    if info is not None and info.source == "file_citation":
+        centre = ((hdr.mins[0] + hdr.maxs[0]) / 2, (hdr.mins[1] + hdr.maxs[1]) / 2)
+        again = _geokeys_info(gk, list(info.repairs), centre, explicit=True)
+        if again is not None:
+            info = again
     if info is not None and info.source in ("file_geokeys", "file_citation") and vertical_of(info) is None \
             and _vertical_code(gk) is not None:
         try:

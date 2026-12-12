@@ -62,22 +62,24 @@ def _check_scale(s: float) -> bool:
 
 
 def run_single(f: str, output_folder: str, min_density: int, log: RLogger,
-               res: Resources, source_crs: str | None = None) -> None:
+               res: Resources, source_crs: str | None = None, target_crs: str | None = None) -> None:
     from .validate import Rejected, check_input
     from .resources import StepTimer
 
     timer = StepTimer()
     timer.start("check input")
     hdr0 = check_input(f)  # 1.3.0: reject unusable input before anything is written
-    if source_crs:
+    if source_crs or target_crs:
         from . import crsread as _cr
         # validate the source CRS text before anything is written; whether it fits the data, or is
         # reprojected into from the file's CRS, is decided once the file CRS is read
-        try:
-            _cr.parse_source_crs(source_crs)
-        except ValueError as e:
-            raise Rejected(f"The source CRS \"{source_crs[:60]}\" cannot be used: {e}.") from e
-        decide_crs(hdr0, source_crs)  # stops (Rejected) before any existing output is removed
+        for what, val in (("source", source_crs), ("target", target_crs)):
+            if val:
+                try:
+                    _cr.parse_source_crs(val)
+                except ValueError as e:
+                    raise Rejected(f"The {what} CRS \"{val[:60]}\" cannot be used: {e}.") from e
+        decide_crs(hdr0, source_crs, target_crs=target_crs)  # stops before any existing output is removed
     fname = os.path.basename(f)
     import re
     fname = re.sub(r"\.las$|\.laz$", "", fname, count=1)
@@ -141,7 +143,7 @@ def run_single(f: str, output_folder: str, min_density: int, log: RLogger,
     log.to_file(log_path)
     try:
         _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_tmp_path, min_density,
-                         log, res, source_crs, timer, stage=stage)
+                         log, res, source_crs, timer, stage=stage, target_crs=target_crs)
     except BaseException:
         log.to_file(None)
         try:
@@ -161,20 +163,22 @@ def run_single(f: str, output_folder: str, min_density: int, log: RLogger,
         shutil.rmtree(aside, ignore_errors=True)
 
 
-def decide_crs(hdr, source_crs, log=None):
+def decide_crs(hdr, source_crs, log=None, target_crs=None):
     """The CRS of the file combined with --source-crs: (CrsInfo | None, the file CRS's problems).
     Raises Rejected. Called once before any existing output is touched (log=None) and in the run."""
     from . import crsread
     from .validate import Rejected
     crs_info = crsread.read_crs(hdr)  # 1.3.0 CRS reader
-    if source_crs and source_crs.strip().lower() != "local":
+    explicit = bool(source_crs or target_crs)
+    is_local = bool(source_crs and source_crs.strip().lower() == "local")
+    if explicit and not is_local:
         crs_info = crsread.check_geokeys_with_source(hdr, crs_info)
     crs_problems: list = []
     declared_h = crs_info.height_unit if crs_info is not None else None
     if crs_info is not None:
         from . import plausible
-        if source_crs:
-            # with --source-crs the file CRS may be reprojected from: test its exact definition
+        if explicit:
+            # with --source-crs/--target-crs the file CRS may be reprojected from: test its exact definition
             # (no low-confidence EPSG guess, degrees of any datum/unit placed through WGS 84)
             crs_problems = plausible.check(crs_info.exact or crs_info.horizontal, hdr.mins, hdr.maxs,
                                            ll=crsread.wgs84_points, circular=True)
@@ -191,7 +195,7 @@ def decide_crs(hdr, source_crs, log=None):
                 if log is not None:
                     log.warn(f"CRS {crs_info.name} not usable: {p}")
             crs_info = None
-    crs_info, crs_notes = crsread.resolve(crs_info, source_crs, hdr.mins, hdr.maxs)
+    crs_info, crs_notes = crsread.resolve(crs_info, source_crs, hdr.mins, hdr.maxs, target_value=target_crs)
     out_v = crsread.vertical_of(crs_info) if crs_info is not None else None
     if declared_h is not None and out_v is not None and \
             abs(out_v.axis_info[0].unit_conversion_factor - declared_h) > 1e-9:
@@ -212,7 +216,7 @@ def decide_crs(hdr, source_crs, log=None):
 
 
 def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_tmp_path, min_density,
-                     log, res, source_crs=None, timer=None, stage=None):
+                     log, res, source_crs=None, timer=None, stage=None, target_crs=None):
     from .validate import Rejected
     log.info(f"Attempting to read file directly: {f}")
     log.info(f"File size: {os.path.getsize(f)} bytes")
@@ -224,7 +228,8 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
     kinds = dict(layout)
     n_total = hdr.point_count
     from . import crsread
-    crs_info, crs_problems = decide_crs(hdr, source_crs, log)
+    crs_info, crs_problems = decide_crs(hdr, source_crs, log, target_crs=target_crs)
+    explicit = bool(source_crs or target_crs)
     from . import convert
     if crs_info is None and convert.looks_earth_centred(hdr.mins, hdr.maxs) and \
             not (source_crs and source_crs.strip().lower() == "local"):
@@ -305,7 +310,7 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
     if extend_z < -100 or extend_z > 5500:
         log.error("Z coordinate range is not plausible: < -100 or > 5500")
 
-    if source_crs and crs_info is not None:
+    if explicit and crs_info is not None:
         # the header bounds may be stale: check the given CRS's area with the points read
         crsread.recheck_area(crs_info, (xr[0], yr[0], zr[0]), (xr[1], yr[1], zr[1]))
     ring = hull.result()  # R: chull on all points (sampled above 5e8 points, unseeded)
@@ -416,8 +421,8 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
             conv = convert.plan_reproject(crs_info, crs_info.reproject_to, (xr[0], yr[0], zr[0]), (xr[1], yr[1], zr[1]))
         else:
             conv = convert.plan(crs_info.horizontal, (xr[0], yr[0], zr[0]), (xr[1], yr[1], zr[1]), vertical,
-                                wgs84_zone=bool(source_crs))
-            if conv is None and source_crs and crsread._height_not_metric(crs_info):
+                                wgs84_zone=explicit)
+            if conv is None and explicit and crsread._height_not_metric(crs_info):
                 # metric output with --source-crs: a height system in feet becomes metres of its datum
                 conv = convert.plan_reproject(crs_info, crs_info, (xr[0], yr[0], zr[0]), (xr[1], yr[1], zr[1]))
         if conv is not None:
@@ -587,7 +592,7 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
         kind = ("compound" if (conv is not None and conv.kind == "reproject" and pj.is_compound) else
                 "projected" if pj.is_projected else "geographic" if pj.is_geographic else
                 "geocentric" if pj.is_geocentric else "compound" if pj.is_compound else "other")
-        cblock = [("source", "source_crs" if crs_info.reproject_to is not None else crs_info.source), ("kind", kind),
+        cblock = [("source", "target_crs" if crs_info.reproject_to is not None else crs_info.source), ("kind", kind),
                   ("epsg", conv.target_epsg if conv is not None else crs_info.epsg), ("name", pj.name),
                   ("wkt", wkt_out)]
         if crs_info.reproject_to is not None and conv is not None:

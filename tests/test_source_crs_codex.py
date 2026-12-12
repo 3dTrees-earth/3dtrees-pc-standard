@@ -37,7 +37,7 @@ def test_p1_1_nonzero_towgs84_is_applied(tmp_path):
     # an EPSG CRS with its datum shift (DHDN Gauss-Krueger + TOWGS84, as LAStools writes it)
     p = make_las(tmp_path / "a.las", epsg=25832)
     out = tmp_path / "o"
-    assert run_tool(p, out, "--source-crs", DHDN_BOUND) == 0
+    assert run_tool(p, out, "--target-crs", DHDN_BOUND) == 0
     assert meta(out)["conversion"]["kind"] == "reproject"
     expect_points(p, pyproj.CRS.from_epsg(25832), pyproj.CRS.from_wkt(DHDN_BOUND), out / "a.laz")
 
@@ -76,7 +76,7 @@ def test_p1_3b_same_datum_height_in_other_units_is_converted(tmp_path):
     w = pyproj.CRS("EPSG:26918+6360").to_wkt("WKT1_GDAL")
     p = make_las(tmp_path / "a.las", pf=6, version="1.4", wkt=w, x0=486300, y0=4422200, z0=100, extent=50)
     out = tmp_path / "o"
-    assert run_tool(p, out, "--source-crs", "EPSG:26918+5703") == 0
+    assert run_tool(p, out, "--target-crs", "EPSG:26918+5703") == 0
     x, y, z, crs = xyz(out / "a.laz")
     a = laspy.read(p)
     np.testing.assert_allclose(z, np.asarray(a.z) * 0.3048006096, rtol=0, atol=0.002)
@@ -109,9 +109,9 @@ def test_p1_5_collection_does_not_claim_a_reprojection(tmp_path, capsys):
     make_las(d / "t1.las", epsg=25832)
     make_las(d / "t2.las", epsg=32632, x0=413100)
     out = tmp_path / "o"
-    assert run_tool(d, out, "--source-crs", "32632", method="collection") == 1
+    assert run_tool(d, out, "--target-crs", "32632", method="collection") == 1
     err = capsys.readouterr()
-    assert "does not reproject" in (err.out + err.err)
+    assert "Tiles not in the target CRS" in (err.out + err.err)
 
 
 def test_p1_5_single_file_with_one_source_crs_then_collection_passes(tmp_path):
@@ -147,7 +147,7 @@ def test_p1_7b_stale_header_bounds_do_not_pass_the_area_check(tmp_path, capsys):
     with open(p, "r+b") as f:  # header bounds of Freiburg, points near Vienna
         f.seek(179)
         f.write(struct.pack("<6d", 7.86, 7.85, 48.01, 48.0, 310.0, 300.0))
-    assert run_tool(p, tmp_path / "o", "--source-crs", "32632") == 1
+    assert run_tool(p, tmp_path / "o", "--target-crs", "32632") == 1
     assert "outside the area of use" in capsys.readouterr().err
 
 
@@ -155,7 +155,7 @@ def test_p1_8_grads_file_stops_before_reprojection(tmp_path, capsys):
     w = pyproj.CRS.from_epsg(4807).to_wkt("WKT1_GDAL")  # NTF (Paris), grads
     p = make_las(tmp_path / "a.las", pf=6, version="1.4", wkt=w, x0=5.0, y0=49.0, z0=300, extent=0.001,
                  scale=(1e-7, 1e-7, 0.001), offset=(0, 0, 0))
-    assert run_tool(p, tmp_path / "o", "--source-crs", "4326") == 1
+    assert run_tool(p, tmp_path / "o", "--target-crs", "4326") == 1
     assert "angles are in grad" in capsys.readouterr().err
 
 
@@ -168,7 +168,7 @@ def test_p2_target_without_epsg_stops(tmp_path):
 def test_p2_antimeridian_margin(tmp_path):
     p = make_las(tmp_path / "a.las", epsg=4326, x0=-179.0, y0=68.0, z0=10, extent=0.001,
                  scale=(1e-7, 1e-7, 0.001), offset=(0, 0, 0))
-    assert run_tool(p, tmp_path / "o", "--source-crs", "32660") == 0
+    assert run_tool(p, tmp_path / "o", "--target-crs", "32660") == 0
 
 
 def test_p2_no_silent_local_fallback_when_reprojecting(tmp_path):
@@ -182,4 +182,4 @@ def test_p2_no_silent_local_fallback_when_reprojecting(tmp_path):
 def test_p2_too_large_span_stops(tmp_path, capsys):
     p = make_las(tmp_path / "a.las", epsg=4326, x0=-45.0, y0=78.0, z0=10, extent=4.5,
                  scale=(1e-7, 1e-7, 0.001), offset=(0, 0, 0))
-    assert run_tool(p, tmp_path / "o", "--source-crs", "3857") == 1
+    assert run_tool(p, tmp_path / "o", "--target-crs", "3857") == 1

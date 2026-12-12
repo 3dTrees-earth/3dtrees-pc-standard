@@ -28,9 +28,9 @@ stderr for stops, log/`repairs` entries otherwise). Use this list to draw the fi
 
 Odd but valid scale factors (0.002, 0.0003, 1e-8) pass.
 
-## 2. Source CRS option check (`crsread.resolve`, before anything is written)
+## 2. Source and target CRS option check (`crsread.resolve`, before anything is written)
 
-If `--source-crs` is given:
+If `--source-crs` or `--target-crs` is given:
 
 - **Cannot be parsed** → STOP: The source CRS "…" cannot be used: it is neither an EPSG code, nor WKT, nor "local".
 - **Fails the plausibility test (step 4)** → STOP: The {detected|uploader} source CRS NAME does not fit the data: REASON.
@@ -67,17 +67,29 @@ The first failing test returns a reason. A failure is logged as "CRS NAME not us
 | centre or a corner outside the area of use + 2° | The data (centre lon, lat) lie outside the area of use of NAME (AREA). |
 | neither the centre nor a corner on Natural Earth land or minor islands | Neither the centre (…) nor a corner of the data lies on land. |
 
-## 5. Combine with `--source-crs` (`crsread.resolve`)
+## 5. Combine with `--source-crs` and `--target-crs` (`crsread.resolve`)
 
-| file CRS | given CRS | result | log note |
+First `--source-crs` (relabel, per file):
+
+| file CRS | given source CRS | result | log note |
 |---|---|---|---|
-| none or not usable | any map CRS | given CRS labels the coordinates (area of use checked on header and points) | Used the source CRS (…); the file names no usable CRS. |
-| usable, same (pyproj equivalence; axis order, zero TOWGS84 ignored) | same | coordinates stay; a height system in feet becomes metres of the same datum | The source CRS (…) overrides the file CRS … |
-| WKT and GeoKeys differ, given = the GeoKeys' CRS | GeoKeys CRS | given CRS labels the coordinates | The given CRS … is the one the file's GeoKeys name; used it instead of the WKT record's … |
-| usable, differs | other map CRS | points reprojected from the file CRS (exact definition) into the given CRS; not metric → its UTM zone | File CRS … differs from the given CRS …: reprojected to … |
+| any | `local` | local coordinates, points unchanged, never stops | Used the source CRS (local coordinates); the file's CRS, if any, is not used. |
+| none or not usable | any map CRS | source CRS labels the coordinates (area of use checked on header and points) | Used the source CRS (…); the file names no usable CRS. |
+| usable (same or different) | any map CRS | source CRS labels the coordinates; points not moved | The source CRS (…) replaces the file's CRS … (no reprojection). |
 | height system | other height datum (or file heights ellipsoidal) | stop: needs a geoid model | — |
 | any | height-only or engineering CRS | stop | — |
-| any | `local` | local coordinates | — |
+
+Then `--target-crs` (reproject, per dataset), on the CRS after the first step:
+
+| CRS after step 1 | target | result | log note |
+|---|---|---|---|
+| local (`--source-crs local`) | any | target not applied, local coordinates | … the target CRS is not applied … |
+| none (no source given, file CRS missing or not usable) | any | stop: cannot reproject without a source | — |
+| same as the target (pyproj equivalence) | map CRS | points stay; feet heights become metres of the same datum | The data are already in the target CRS … |
+| differs | map CRS | reprojected (exact definition) into the target; not metric → its UTM zone | CRS … differs from the target CRS …: reprojected to … |
+| any | `local`, height-only or engineering | stop | — |
+
+Collection with `--target-crs`: every tile must already be in the target CRS, else STOP "Tiles not in the target CRS …: … (run the single-file step with --target-crs first)."; with `--source-crs local` the target is not applied.
 
 ## 6. Earth-centred without a CRS (`convert.looks_earth_centred`)
 

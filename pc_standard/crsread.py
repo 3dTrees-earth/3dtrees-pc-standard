@@ -507,75 +507,98 @@ def parse_source_crs(value: str):
     return info, False
 
 
-def resolve(file_info, source_value, mins, maxs):
-    """Combine the file CRS with --source-crs.  Returns (CrsInfo | None, notes).
+def resolve(file_info, source_value, mins, maxs, target_value=None):
+    """Combine the file CRS with --source-crs (relabel) and --target-crs (reproject).
+    Returns (CrsInfo | None, notes).
 
-    A source CRS is set by a person (the uploader, or the team from a documented source),
-    so when it is given it always wins over the file CRS (3DT-3544).  It stops the run on hard
-    reasons (the coordinates cannot be in this CRS) and at sea; a wide span becomes a note.  The notes go to the log, not into the metadata JSON."""
+    1. --source-crs (per file, set by a person): the CRS the coordinates ARE in. It replaces the file's
+       CRS label; nothing moves. 'local': coordinates kept as stored, any file CRS dropped, never stops.
+    2. --target-crs (per dataset): the CRS to deliver in. When the effective CRS (step 1, else the file's)
+       differs, the points are reprojected into it (Kilian, 12 Dec 2026). Ignored for local data.
+    Both: EPSG CRSs only (option C), metric output. The notes go to the log, not into the metadata JSON."""
     from . import plausible
     from .validate import Rejected
 
     notes: list = []
-    if not source_value:
+    if not source_value and not target_value:
         return file_info, notes
+    is_local = False
+    effective = file_info
+    if source_value:
+        try:
+            src, is_local = parse_source_crs(source_value)
+        except ValueError as e:
+            raise Rejected(f"The source CRS \"{source_value[:60]}\" cannot be used: {e}.") from e
+        if is_local:
+            if target_value:
+                notes.append("The coordinates are local ('local' source CRS): the target CRS is not applied.")
+            notes.append("Used the source CRS (local coordinates); the file's CRS, if any, is not used.")
+            return None, notes
+        effective = _relabel(file_info, src, mins, maxs, notes)
+    if not target_value:
+        return effective, notes
     try:
-        src, is_local = parse_source_crs(source_value)
+        tgt, t_local = parse_source_crs(target_value)
     except ValueError as e:
-        raise Rejected(f"The source CRS \"{source_value[:60]}\" cannot be used: {e}.") from e
-    if src is not None:
-        base = _base(src.exact or src.horizontal)
-        if base is None or not (base.is_projected or base.is_geographic or base.is_geocentric):
-            raise Rejected(f"The source CRS {src.name} has no map coordinates (it is "
-                           f"{'a height system only' if src.crs.is_vertical else 'an engineering or local CRS'}); "
-                           "give a projected, geographic or Earth-centred CRS, or 'local'.")
-    if src is not None:
-        src = check_supported(src, "given CRS")
-    relabel = False
-    if src is not None and file_info is not None and _given_is_geokeys(file_info, src):
-        # The file names this CRS too (GeoKeys against the WKT, upload form's "which one are the
-        # points in?"): the person chose which of the file's records is right, so it labels the points.
-        notes.append(f"The given CRS {label_full(src)} is the one the file's GeoKeys name; used it instead of the "
-                     f"WKT record's {label_full(file_info)} (no reprojection).")
-        relabel = True
-        if vertical_of(src) is not None:
-            file_info = file_info.geokeys  # an explicit height choice too
-        elif vertical_of(file_info) is None and vertical_of(file_info.geokeys) is not None:
-            _check_vertical(vertical_of(file_info.geokeys), "file's CRS", file_info.geokeys.name)
-            file_info = file_info.geokeys  # only the GeoKeys say what Z is
-        elif vertical_of(file_info) is not None:
-            _check_vertical(vertical_of(file_info), "file's CRS", file_info.name)
-            if src.ellipsoidal_z or is_ellipsoidal(src):
-                raise Rejected(f"The given CRS {src.name} has ellipsoidal heights; the file's WKT names "
-                               f"{vertical_of(file_info).name}. Converting needs a geoid model, which this tool "
-                               "does not apply.")
-    if src is not None and file_info is not None:
-        if not relabel:
-            check_supported(file_info, "file's CRS")  # also when it equals the given one (units, height axis)
-        _check_heights(file_info, src)
-    if src is not None and file_info is not None and (
-            (not relabel and (not same_crs(src, file_info) or _height_units_differ(file_info, src)
-                              or _height_not_metric(file_info)))
-            or (relabel and same_crs(src, file_info) and _height_not_metric(file_info))):
-        check_supported(file_info, "file's CRS")
-        # Kilian, 11 Dec 2026: a usable file CRS that differs from the given one is reprojected into
-        # the given CRS (the file says where the points are, the person says where they should be).
-        return _reproject(file_info, src, mins, maxs)
-    if src is not None:
-        hard, soft = plausible.classify(src.exact or src.horizontal, mins, maxs, ll=wgs84_points, circular=True)
-        if hard:
-            raise Rejected(f"The source CRS {src.name} does not fit the data: {hard[0].rstrip('.')}.")
-        sea = plausible.at_sea(soft)
-        if sea:
-            raise Rejected(f"The source CRS {src.name} puts the data at sea ({sea.split(': ', 1)[1].rstrip('.')}); "
-                           "give the CRS that places it on land, or 'local'.")
-        notes += [f"Warning about the source CRS {src.name}: {s}" for s in soft]
-    if src is not None and file_info is not None and not src.crs.is_compound and not src.horizontal.is_geocentric:
+        raise Rejected(f"The target CRS \"{target_value[:60]}\" cannot be used: {e}.") from e
+    if t_local:
+        raise Rejected("The target CRS cannot be 'local'; leave it out for local data.")
+    _check_map_crs(tgt, "target CRS")
+    tgt = check_supported(tgt, "target CRS")
+    if effective is None:
+        # A target asks for georeferenced output; without a known source it cannot be honoured.
+        # Local data opt out explicitly with --source-crs local (the target is then not applied).
+        raise Rejected(f"The file names no usable CRS for these coordinates, so they cannot be reprojected "
+                       f"to the target CRS {label_full(tgt)}: give the file's CRS as the source CRS, "
+                       "or 'local' for local coordinates.")
+    check_supported(effective, "file's CRS" if not source_value else "source CRS")
+    _check_heights(effective, tgt)
+    if not same_crs(tgt, effective) or _height_units_differ(effective, tgt) or _height_not_metric(effective):
+        return _reproject(effective, tgt, mins, maxs, notes)
+    try:
+        lon, lat = wgs84_points(tgt.exact or tgt.horizontal, mins, maxs)
+        check_given_area(tgt, lon, lat, "the data")
+    except Rejected:
+        raise
+    except Exception:  # noqa: BLE001
+        pass
+    notes.append(f"The data are already in the target CRS {label_full(tgt)}.")
+    return effective, notes
+
+
+def _check_map_crs(src, role):
+    from .validate import Rejected
+    base = _base(src.exact or src.horizontal)
+    if base is None or not (base.is_projected or base.is_geographic or base.is_geocentric):
+        raise Rejected(f"The {role} {src.name} has no map coordinates (it is "
+                       f"{'a height system only' if src.crs.is_vertical else 'an engineering or local CRS'}); "
+                       "give a projected, geographic or Earth-centred CRS" + (", or 'local'." if role == "source CRS" else "."))
+
+
+def _relabel(file_info, src, mins, maxs, notes):
+    """--source-crs: the CRS the coordinates are in; it replaces the file's label (no reprojection).
+    The file's height system stays when only a horizontal CRS is given."""
+    from . import plausible
+    from .validate import Rejected
+    _check_map_crs(src, "source CRS")
+    src = check_supported(src, "given CRS")
+    hard, soft = plausible.classify(src.exact or src.horizontal, mins, maxs, ll=wgs84_points, circular=True)
+    if hard:
+        raise Rejected(f"The source CRS {src.name} does not fit the data: {hard[0].rstrip('.')}.")
+    sea = plausible.at_sea(soft)
+    if sea:
+        raise Rejected(f"The source CRS {src.name} puts the data at sea ({sea.split(': ', 1)[1].rstrip('.')}); "
+                       "give the CRS that places it on land, or 'local'.")
+    notes += [f"Warning about the source CRS {src.name}: {s_}" for s_ in soft]
+    if file_info is not None and vertical_of(src) is None and not src.horizontal.is_geocentric \
+            and not (src.ellipsoidal_z or is_ellipsoidal(src)):
         # A height system the file names stays when the person gives only a horizontal CRS
         # (Kilian, 11 Dec 2026): the given CRS says where the points lie, the file says what Z is.
-        vertical = next((s for s in file_info.crs.sub_crs_list if s.is_vertical), None) \
-            if file_info.crs.is_compound else None
+        vertical = vertical_of(file_info)
+        if vertical is None and file_info.geokeys is not None:
+            vertical = vertical_of(file_info.geokeys)
         if vertical is not None:
+            _check_vertical(vertical, "file's CRS", file_info.name)
             pyproj = _pyproj()
             keep = src.exact if (src.exact is not None and src.exact.is_bound) else None
             compound = pyproj.crs.CompoundCRS(name=f"{src.crs.name} + {vertical.name}",
@@ -585,19 +608,26 @@ def resolve(file_info, source_value, mins, maxs):
                 src.horizontal = src.exact = keep
                 src.repairs = [r for r in src.repairs if not r.startswith("Dropped the datum shift")]
             notes.append(f"Kept the file's height system {vertical.name} with the source CRS.")
-    if src is not None:
-        try:
-            lon, lat = wgs84_points(src.exact or src.horizontal, mins, maxs)
-        except Exception:  # noqa: BLE001
-            lon = lat = None
-        if lon is not None:
-            check_given_area(src, lon, lat, "the data")
-    name = "local coordinates" if is_local else src.name
+    elif file_info is not None and vertical_of(src) is None and vertical_of(file_info) is not None \
+            and (src.ellipsoidal_z or is_ellipsoidal(src)):
+        raise Rejected(f"The given CRS {src.name} has ellipsoidal heights; the file names {vertical_of(file_info).name}. "
+                       "Converting needs a geoid model, which this tool does not apply.")
+    if file_info is not None and vertical_of(src) is not None:
+        # a given height system relabels Z only within the same datum and unit the file declares;
+        # another datum (or ellipsoidal heights) needs a geoid model
+        _check_heights(file_info, src)
+    try:
+        lon, lat = wgs84_points(src.exact or src.horizontal, mins, maxs)
+        check_given_area(src, lon, lat, "the data")
+    except Rejected:
+        raise
+    except Exception:  # noqa: BLE001
+        pass
     if file_info is not None:
-        notes.append(f"The source CRS ({name}) overrides the file CRS {file_info.name}.")
+        notes.append(f"The source CRS ({src.name}) replaces the file's CRS {file_info.name} (no reprojection).")
     else:
-        notes.append(f"Used the source CRS ({name}); the file names no usable CRS.")
-    return (None if is_local else src), notes
+        notes.append(f"Used the source CRS ({src.name}); the file names no usable CRS.")
+    return src
 
 
 def _shift_nonzero(crs) -> bool:
@@ -871,21 +901,22 @@ def check_reproject_area(file_info, src, mins, maxs):
                        f"({aou.name.split(':')[0].rstrip('.')}); it cannot be reprojected there.")
 
 
-def _reproject(file_info, src, mins, maxs):
-    """The file's (usable) CRS stays the source of the coordinates; the points are reprojected into
-    the given CRS. Stops when the data lie outside the given CRS's area of use."""
+def _reproject(file_info, src, mins, maxs, notes=None):
+    """The effective CRS (file's, or relabelled) stays the source of the coordinates; the points are
+    reprojected into the target CRS. Stops when the data lie outside the target's area of use."""
     import dataclasses
     check_reproject_area(file_info, src, mins, maxs)
     base = _base(src.exact or src.horizontal)
     unit = base.axis_info[0].unit_name if base.axis_info else ""
     metric_note = "" if (base.is_projected and "foot" not in (unit or "").lower()) else \
         " (it is not in metres: then to metres in its UTM zone)"
-    note = (f"File CRS {label_full(file_info)} differs from the given CRS {label_full(src)}: "
+    note = (f"CRS {label_full(file_info)} differs from the target CRS {label_full(src)}: "
             f"reprojected to {label_full(src)}{metric_note}")
     reps = list(file_info.repairs)
     if file_info.exact is not None and file_info.exact.is_bound:
         reps = [r for r in reps if not r.startswith("Dropped the datum shift")]  # it is applied
-    return dataclasses.replace(file_info, repairs=reps, reproject_to=src), [note]
+    out = (notes or []) + [note]
+    return dataclasses.replace(file_info, repairs=reps, reproject_to=src), out
 
 
 def _unit_ok(axis, kinds) -> bool:

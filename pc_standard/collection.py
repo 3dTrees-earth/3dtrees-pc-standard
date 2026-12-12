@@ -163,7 +163,7 @@ def _base_geocentric(ci) -> bool:
 
 
 def run_collection(f: str, output_folder: str, approx_lon, approx_lat, res: Resources,
-                   source_crs: str | None = None, log=None) -> None:
+                   source_crs: str | None = None, log=None, target_crs: str | None = None) -> None:
     files = list_las_files(f)
     files_info = []
     for i, file in enumerate(files, start=1):
@@ -175,7 +175,7 @@ def run_collection(f: str, output_folder: str, approx_lon, approx_lat, res: Reso
         layout = column_layout(hdr)
         from . import crsread
         _ci = crsread.read_crs(hdr)
-        if source_crs and source_crs.strip().lower() != "local":
+        if (source_crs or target_crs) and not (source_crs and source_crs.strip().lower() == "local"):
             _ci = crsread.check_geokeys_with_source(hdr, _ci)
         if _ci is not None:
             from . import plausible
@@ -194,14 +194,6 @@ def run_collection(f: str, output_folder: str, approx_lon, approx_lat, res: Reso
             from .validate import Rejected as _Rj
             raise _Rj(f"{os.path.basename(file)}: Earth-centred tiles are not summarised directly; run the "
                       "single-file step first (it converts them to UTM).")
-        if _ci is not None and _ci.reproject_to is not None:
-            # The collection step summarises files as they are; it does not reproject (the
-            # single-file step does). The tile keeps its own CRS, so the gate sees it.
-            _notes = [f"Its CRS {crsread.label_full(_ci)} differs from the given CRS "
-                      f"{crsread.label_full(_ci.reproject_to)}; the collection step does not reproject: "
-                      "run the single-file step with --source-crs first."]
-            import dataclasses as _dc
-            _ci = _dc.replace(_ci, reproject_to=None)
         for n_ in _notes:  # log only (3DT-3544)
             (log.warn if log is not None else print)(f"{os.path.basename(file)}: {n_}")
         if _ci is not None:
@@ -255,6 +247,25 @@ def run_collection(f: str, output_folder: str, approx_lon, approx_lat, res: Reso
             gate_errors.append("The tiles do not share one CRS: " + ", ".join(
                 f"{nm} ({c.input if c.epsg is None else 'EPSG:' + str(c.epsg)})" for nm, c in [(ref_nm, ref)] + differ)
                 + ".")
+    _src_local = bool(source_crs and source_crs.strip().lower() == "local")
+    if target_crs and _src_local:
+        # local coordinates have no target: the target is not applied (owner rule, 12 Dec 2026)
+        (log.warn if log is not None else print)("The target CRS is not applied: the source CRS is local coordinates.")
+    elif target_crs and geo_:
+        from . import crsread as _cr
+        from .validate import Rejected as _Rj
+        try:
+            _t, _tl = _cr.parse_source_crs(target_crs)
+        except ValueError as e:
+            raise _Rj(f"Could not read the target CRS '{target_crs}': {e}")
+        if _tl:
+            raise _Rj("The target CRS cannot be local coordinates.")
+        if _t is not None:
+            th = _cr._base(_t.exact or _t.horizontal)
+            off = [nm for nm, c in geo_ if c.pj is None or not _cr.same_horizontal(_cr._base(c.pj.sub_crs_list[0] if c.pj.is_compound else c.pj), th)]
+            if off:
+                gate_errors.append(f"Tiles not in the target CRS {_cr.label(_t)}: {', '.join(off)} (run the single-file "
+                                   "step with --target-crs first).")
     homogeneous_crs = not gate_errors
 
     # 2) attribute names

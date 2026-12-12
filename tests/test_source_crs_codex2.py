@@ -66,21 +66,21 @@ def test_grads_file_stops_cleanly(tmp_path):
     p = make_las(tmp_path / "a.las", pf=6, version="1.4", wkt=pyproj.CRS.from_epsg(4807).to_wkt("WKT1_GDAL"),
                  x0=-2.0, y0=55.0, z0=100, extent=0.001, scale=(1e-7, 1e-7, 0.001), offset=(0, 0, 0))
     out = tmp_path / "o"
-    assert run_tool(p, out, "--source-crs", "4326") == 1
+    assert run_tool(p, out, "--target-crs", "4326") == 1
     assert os.listdir(out) == []
 
 
 def test_custom_file_crs_stops_instead_of_a_near_match_epsg(tmp_path, capsys):
     tm10 = pyproj.CRS("+proj=tmerc +lat_0=0 +lon_0=10 +k=0.9996 +x_0=500000 +y_0=0 +datum=WGS84 +units=m +type=crs")
     p = make_las(tmp_path / "a.las", pf=6, version="1.4", wkt=tm10.to_wkt("WKT1_GDAL"), x0=473906.09, y0=6005848.007)
-    assert run_tool(p, tmp_path / "o", "--source-crs", "3857") == 1
+    assert run_tool(p, tmp_path / "o", "--target-crs", "3857") == 1
     assert "file's CRS" in capsys.readouterr().err
 
 
 # 3. collection reads the exact definition of a standardized custom output -------------------
 def test_collection_keeps_a_datum_shift_output_crs(tmp_path):
     p = make_las(tmp_path / "a.las", epsg=25832)
-    assert run_tool(p, tmp_path / "s", "--source-crs", DHDN_BOUND) == 0
+    assert run_tool(p, tmp_path / "s", "--target-crs", DHDN_BOUND) == 0
     d = tmp_path / "tiles"
     d.mkdir()
     os.replace(tmp_path / "s" / "a.laz", d / "a.laz")
@@ -100,7 +100,7 @@ def test_other_height_datum_stops(tmp_path, capsys):
 def test_projected_3d_ellipsoidal_heights_not_relabelled(tmp_path, capsys):
     p = make_las(tmp_path / "a.las", pf=6, version="1.4", wkt=pyproj.CRS(32618).to_3d().to_wkt("WKT2_2019"),
                  x0=486300, y0=4422200, z0=100, extent=50)
-    assert run_tool(p, tmp_path / "o", "--source-crs", "EPSG:26918+6360") == 1
+    assert run_tool(p, tmp_path / "o", "--target-crs", "EPSG:26918+6360") == 1
     assert "geoid model" in capsys.readouterr().err
 
 
@@ -128,7 +128,7 @@ def test_span_rejection_restores_earlier_outputs(tmp_path):
     out = tmp_path / "o"
     assert run_tool(p, out) == 0
     before = sorted(os.listdir(out))
-    assert run_tool(p, out, "--source-crs", "3857") == 1
+    assert run_tool(p, out, "--target-crs", "3857") == 1
     assert sorted(os.listdir(out)) == before
 
 
@@ -261,7 +261,7 @@ def test_user_defined_geokeys_choice_relabels(tmp_path):
 def test_datum_shift_with_the_file_height_system_hull_matches_the_laz(tmp_path):
     p = make_las(tmp_path / "a.las", pf=6, version="1.4", wkt=pyproj.CRS("EPSG:25832+7837").to_wkt("WKT1_GDAL"))
     out = tmp_path / "o"
-    assert run_tool(p, out, "--source-crs", DHDN_BOUND) == 0
+    assert run_tool(p, out, "--target-crs", DHDN_BOUND) == 0
     x, y, z, crs = pts(out / "a.laz")
     lon, lat = pyproj.Transformer.from_crs(crs, 4326, always_xy=True).transform(x, y)
     g = json.load(open(out / "a_convex_hull_wgs84.GeoJSON"))
@@ -293,7 +293,7 @@ def test_kilometre_crs_does_not_label_either(tmp_path):
 def test_3d_feet_crs_with_metre_heights_stops(tmp_path, capsys):
     p = make_las(tmp_path / "a.las", pf=6, version="1.4", wkt=pyproj.CRS(2272).to_3d().to_wkt("WKT2_2019"),
                  x0=2690000, y0=235000, z0=100, extent=100)
-    assert run_tool(p, tmp_path / "o", "--source-crs", "2272") == 1
+    assert run_tool(p, tmp_path / "o", "--target-crs", "2272") == 1
     assert "height axis has another unit" in capsys.readouterr().err
 
 

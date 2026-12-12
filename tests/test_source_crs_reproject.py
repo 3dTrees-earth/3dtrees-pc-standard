@@ -26,12 +26,12 @@ def pts(path):
 def test_25832_file_given_32632_is_reprojected(tmp_path):
     p = make_las(tmp_path / "a.las", epsg=25832)
     out = tmp_path / "o"
-    assert run_tool(p, out, "--source-crs", "EPSG:32632") == 0
+    assert run_tool(p, out, "--target-crs", "EPSG:32632") == 0
     d = meta(out)
-    assert d["crs"]["epsg"] == 32632 and d["crs"]["source"] == "source_crs"
+    assert d["crs"]["epsg"] == 32632 and d["crs"]["source"] == "target_crs"
     assert d["crs"]["reprojected_from"] == "EPSG:25832 (file_geokeys)"
     assert d["conversion"]["kind"] == "reproject" and d["conversion"]["target_epsg"] == 32632
-    assert "File CRS EPSG:25832 differs from the given CRS EPSG:32632: reprojected to EPSG:32632" in log_of(out)
+    assert "CRS EPSG:25832 differs from the target CRS EPSG:32632: reprojected to EPSG:32632" in log_of(out)
     x, y, z, crs = pts(out / "a.laz")
     assert crs.to_epsg() == 32632
     a = laspy.read(p)
@@ -47,7 +47,7 @@ def test_zone_33_tile_given_zone_32_lands_in_zone_32(tmp_path):
     e32, n32 = pyproj.Transformer.from_crs(4326, 32632, always_xy=True).transform(lon, lat)
     p = make_las(tmp_path / "a.las", epsg=32633, x0=e33, y0=n33, extent=50)
     out = tmp_path / "o"
-    assert run_tool(p, out, "--source-crs", "32632") == 0
+    assert run_tool(p, out, "--target-crs", "32632") == 0
     x, y, z, crs = pts(out / "a.laz")
     assert crs.to_epsg() == 32632
     assert abs(np.min(x) - e32) < 60 and abs(np.min(y) - n32) < 60
@@ -62,7 +62,7 @@ def test_degree_file_given_25832_stays_25832(tmp_path):
     p = make_las(tmp_path / "a.las", epsg=4326, x0=7.85, y0=47.99, z0=300, extent=0.001,
                  scale=(1e-7, 1e-7, 0.001), offset=(0, 0, 0))
     out = tmp_path / "o"
-    assert run_tool(p, out, "--source-crs", "25832") == 0
+    assert run_tool(p, out, "--target-crs", "25832") == 0
     x, y, z, crs = pts(out / "a.laz")
     assert crs.to_epsg() == 25832  # not the automatic WGS 84 UTM zone 32632
     a = laspy.read(p)
@@ -106,7 +106,7 @@ def test_same_crs_with_zero_towgs84_changes_nothing(tmp_path):
 def test_outside_the_given_crs_area_of_use_stops(tmp_path, capsys):
     p = make_las(tmp_path / "a.las", epsg=25832)  # Freiburg
     out = tmp_path / "o"
-    assert run_tool(p, out, "--source-crs", "32617") == 1  # UTM 17N, Florida/Ohio
+    assert run_tool(p, out, "--target-crs", "32617") == 1  # UTM 17N, Florida/Ohio
     assert "outside the area of use of the given CRS" in capsys.readouterr().err
     assert os.listdir(out) == []
 
@@ -114,7 +114,7 @@ def test_outside_the_given_crs_area_of_use_stops(tmp_path, capsys):
 def test_given_geographic_crs_ends_in_utm(tmp_path):
     p = make_las(tmp_path / "a.las", epsg=25832)
     out = tmp_path / "o"
-    assert run_tool(p, out, "--source-crs", "4326") == 0
+    assert run_tool(p, out, "--target-crs", "4326") == 0
     assert meta(out)["crs"]["epsg"] == 32632
 
 
@@ -130,7 +130,7 @@ def test_conflict_answer_names_the_geokeys_crs_relabels(tmp_path):
         assert d["crs"]["epsg"] == want and not d["conversion"] and "reprojected_from" not in d["crs"]
         a, b = laspy.read(str(p)), laspy.read(str(out / f"{case}.laz"))
         assert np.array_equal(np.asarray(a.x), np.asarray(b.x))
-        assert "is the one the file's GeoKeys name" in open(os.path.join(out, f"{case}.log.jsonl")).read()
+        assert "(no reprojection)" in open(os.path.join(out, f"{case}.log.jsonl")).read()
 
 
 def test_conflict_answer_names_the_wkt_crs_changes_nothing(tmp_path):

@@ -67,10 +67,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--approx-lat", "--approx_lat", dest="approx_lat", type=float, required=False,
                    help="Deprecated. Approximate collection latitude in EPSG:4326. Use --approx-location instead.")
     p.add_argument("--source-crs", "--source_crs", dest="source_crs", type=str, required=False, default=None,
-                   help="CRS named by a person (the uploader, or the team from a documented source): an EPSG "
-                        "code, a WKT string, or 'local'. No usable CRS in the file: it labels the coordinates. A "
-                        "usable file CRS that differs: the points are reprojected into it (a CRS the file's "
-                        "GeoKeys name only labels). The run stops if it cannot fit the coordinates.")
+                   help="The CRS the file's coordinates ARE in, named by a person (per file): an EPSG code, a WKT "
+                        "string, or 'local'. It replaces the file's CRS label (no reprojection). 'local' keeps the "
+                        "coordinates as stored and never stops. The run stops if the CRS cannot fit the coordinates.")
+    p.add_argument("--target-crs", "--target_crs", dest="target_crs", type=str, required=False, default=None,
+                   help="The CRS to deliver the points in (one per dataset): an EPSG code or WKT. Files in another "
+                        "CRS (after --source-crs) are reprojected into it; not metric -> its UTM zone. Not applied "
+                        "with --source-crs local; a file with no usable CRS and no --source-crs stops.")
     return p
 
 
@@ -104,12 +107,12 @@ def main(argv=None) -> int:
             from .single import run_single
 
             run_single(args.dataset_path, args.output_dir, args.min_density, RLogger(), res,
-                       source_crs=args.source_crs)
+                       source_crs=args.source_crs, target_crs=args.target_crs)
         elif args.method == "collection":
             from .collection import run_collection
 
             run_collection(args.dataset_path, args.output_dir, args.approx_lon, args.approx_lat, res,
-                           source_crs=args.source_crs, log=RLogger())
+                           source_crs=args.source_crs, target_crs=args.target_crs, log=RLogger())
         else:
             sys.stderr.write("Error: Method not recognized. Use 'single_file' or 'collection'\nExecution halted\n")
             return 1

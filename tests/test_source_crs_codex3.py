@@ -59,12 +59,12 @@ def test_antimeridian_file_crs_is_kept_and_reprojected(tmp_path):
     p = make_las(tmp_path / "a.las", epsg=4326, x0=-179.0, y0=66.3, z0=10, extent=0.001,
                  scale=(1e-7, 1e-7, 0.001), offset=(0, 0, 0))
     out = tmp_path / "o"
-    assert run_tool(p, out, "--source-crs", "32660") == 0
+    assert run_tool(p, out, "--target-crs", "32660") == 0
     d2 = tmp_path / "s2"
     os.makedirs(d2)
     os.replace(out / "a.laz", d2 / "b.laz")
     out2 = tmp_path / "o2"
-    assert run_tool(d2 / "b.laz", out2, "--source-crs", "32601") == 0
+    assert run_tool(d2 / "b.laz", out2, "--target-crs", "32601") == 0
     x, y, z, crs = pts(out2 / "b.laz")
     lon, lat = pyproj.Transformer.from_crs(crs, 4326, always_xy=True).transform(float(np.mean(x)), float(np.mean(y)))
     assert abs(lon - (-178.9995)) < 0.01  # not moved 6 degrees
@@ -84,7 +84,7 @@ def test_3d_feet_everywhere_stops(tmp_path, capsys):
     axes[2]["unit"] = axes[0]["unit"]
     w = pyproj.CRS(d).to_wkt()
     p = make_las(tmp_path / "a.las", pf=6, version="1.4", wkt=w, x0=2690000, y0=235000, z0=100, extent=100)
-    assert run_tool(p, tmp_path / "o", "--source-crs", "26918") == 1
+    assert run_tool(p, tmp_path / "o", "--target-crs", "26918") == 1
     assert "not supported" in capsys.readouterr().err
 
 
@@ -300,7 +300,7 @@ def test_restore_keeps_the_backup_when_a_copy_cannot_go_back(tmp_path, monkeypat
             raise OSError(5, "EIO")
         return real(a, b)
     monkeypatch.setattr(single.os, "replace", flaky)
-    assert run_tool(p, out, "--source-crs", "32632") == 1
+    assert run_tool(p, out, "--target-crs", "32632") == 1
     monkeypatch.undo()
     kept = [q for q in out.iterdir() if q.name.startswith(".a.previous.")]
     assert kept and open(kept[0] / "a.json", "rb").read() == old_json  # not deleted
@@ -351,7 +351,7 @@ def test_riegl_meter_variants_with_other_axes_stop(tmp_path):
                 RIEGL_543.replace('AXIS["Height",UP]', 'AXIS["Height",DOWN]')]
     for i, w in enumerate(variants):
         p = make_las(tmp_path / f"a{i}.las", pf=6, version="1.4", wkt=w, x0=263000, y0=4424700, z0=310)
-        assert run_tool(p, tmp_path / f"o{i}", "--source-crs", "32630") == 1, i
+        assert run_tool(p, tmp_path / f"o{i}", "--target-crs", "32630") == 1, i
 
 
 def test_metre_height_unit_without_height_system_is_fine(tmp_path):
@@ -408,7 +408,7 @@ def test_citation_only_with_a_space_is_read_with_a_source_crs(tmp_path):
     p = make_las(tmp_path / "a.las", epsg=None, vlrs=vlrs, x0=33.95267527, y0=44.93514279, z0=200, extent=0.001,
                  scale=(1e-8, 1e-8, 0.001), offset=(33.0, 44.0, 0))
     out = tmp_path / "o"
-    assert run_tool(p, out, "--source-crs", "4326") == 0
+    assert run_tool(p, out, "--target-crs", "4326") == 0
     assert json.load(open(out / "a.json"))["crs"]["epsg"] == 32633  # Ferro degrees -> 16.29 E
 
 
@@ -444,7 +444,7 @@ def test_meter_wkt_with_a_datum_shift_stops(tmp_path):
 def test_metre_height_key_against_a_feet_height_system_stops(tmp_path, capsys):
     w = pyproj.CRS(26918).to_wkt("WKT1_GDAL")
     p = _wkt_keys(tmp_path, "a.las", w, [(3072, 0, 1, 26918), (4099, 0, 1, 9001)])
-    assert run_tool(p, tmp_path / "o", "--source-crs", "8774") == 1
+    assert run_tool(p, tmp_path / "o", "--target-crs", "8774") == 1
     assert "declares its heights in metres" in capsys.readouterr().err
 
 

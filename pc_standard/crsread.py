@@ -1055,8 +1055,9 @@ def check_geokeys_with_source(hdr, info, role="file's CRS"):
         f_ = {9001: 1.0, 9002: 0.3048, 9003: 0.3048006096012192}[int(hunit)]
         if vcrs is not None and abs(vcrs.axis_info[0].unit_conversion_factor - f_) > 1e-9:
             stop(f"height unit code {int(hunit)} for EPSG:{vk}, whose unit is {vcrs.axis_info[0].unit_name}")
-        if vcrs is None:
-            stop(f"a height unit (code {int(hunit)}) without a height system")
+        if vcrs is None and int(hunit) != 9001:
+            # metres without a height system is the usual LAStools pattern; feet would be misread
+            stop(f"heights in feet (unit code {int(hunit)}) without a height system")
     lunit = gk.value(3076) or gk.value(2052)
     if lunit not in (None, 0) and info is not None:
         f_ = {9001: 1.0, 9002: 0.3048, 9003: 0.3048006096012192}[int(lunit)]

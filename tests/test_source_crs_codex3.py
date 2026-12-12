@@ -351,3 +351,10 @@ def test_riegl_meter_variants_with_other_axes_stop(tmp_path):
     for i, w in enumerate(variants):
         p = make_las(tmp_path / f"a{i}.las", pf=6, version="1.4", wkt=w, x0=263000, y0=4424700, z0=310)
         assert run_tool(p, tmp_path / f"o{i}", "--source-crs", "32630") == 1, i
+
+
+def test_metre_height_unit_without_height_system_is_fine(tmp_path):
+    # SYSSIFOSS 4630-4665 / LAStools: 4099 = 9001 without 4096
+    w = pyproj.CRS(26918).to_wkt("WKT1_GDAL")
+    p = _wkt_keys(tmp_path, "a.las", w, [(3072, 0, 1, 26918), (4099, 0, 1, 9001)])
+    assert run_tool(p, tmp_path / "o", "--source-crs", "26918") == 0

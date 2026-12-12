@@ -327,3 +327,21 @@ def point_on_land(lon: float, lat: float, name: str, buffer_deg: float = 0.0) ->
     if b <= 0:
         return any(shapely.within(p, _land_shape(name, int(i))) for i in cand)
     return any(shapely.dwithin(p, _land_shape(name, int(i)), b) for i in cand)
+
+
+def wkt1(crs) -> str:
+    """WKT1_GDAL for the LAS WKT record; a CRS WKT1 cannot express (3D projected) falls back to its
+    2D form, then to WKT2."""
+    try:
+        w = crs.to_wkt("WKT1_GDAL")
+        if w:
+            return w
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        w = _pyproj().CRS(crs.to_wkt("WKT2_2019")).to_2d().to_wkt("WKT1_GDAL")
+        if w:
+            return w
+    except Exception:  # noqa: BLE001
+        pass
+    return crs.to_wkt("WKT2_2019")

@@ -89,11 +89,8 @@ def test_p1_3c_ellipsoidal_heights_are_not_read_in_the_given_height_unit(tmp_pat
     p = make_las(tmp_path / "a.las", pf=6, version="1.4", wkt=w, x0=-75.16, y0=39.95, z0=100, extent=0.001,
                  scale=(1e-7, 1e-7, 0.001), offset=(0, 0, 0))
     out = tmp_path / "o"
-    assert run_tool(p, out, "--source-crs", "EPSG:26918+6360") == 0
-    x, y, z, crs = xyz(out / "a.laz")
-    a = laspy.read(p)
-    np.testing.assert_allclose(z, np.asarray(a.z), rtol=0, atol=0.002)  # ellipsoidal metres kept
-    assert not (crs.is_compound and "NAVD88" in crs.sub_crs_list[1].name)
+    # ellipsoidal heights given NAVD88: no silent relabel or rescale; the run stops (geoid model)
+    assert run_tool(p, out, "--source-crs", "EPSG:26918+6360") == 1
 
 
 @pytest.mark.parametrize("given", ["7837", 'LOCAL_CS["site",LOCAL_DATUM["x",32767],UNIT["metre",1],AXIS["E",EAST],AXIS["N",NORTH]]'])

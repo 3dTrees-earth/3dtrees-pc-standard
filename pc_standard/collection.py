@@ -174,7 +174,7 @@ def run_collection(f: str, output_folder: str, approx_lon, approx_lat, res: Reso
             # A 1.3.0 single-file output already passed this test, or carries the CRS a person
             # gave with --source-crs, which the collection step may not receive (Galaxy
             # wrapper). Only hard reasons (the data cannot be in this CRS) drop it here.
-            hard, soft = plausible.classify(_ci.horizontal, hdr.mins, hdr.maxs)
+            hard, soft = plausible.classify(_ci.exact or _ci.horizontal, hdr.mins, hdr.maxs, ll=crsread.wgs84_points)
             if hard or (soft and not _is_std130_output(hdr)):
                 _ci = None
         _ci, _notes = crsread.resolve(_ci, source_crs, hdr.mins, hdr.maxs)
@@ -184,12 +184,18 @@ def run_collection(f: str, output_folder: str, approx_lon, approx_lat, res: Reso
             _notes = [f"Its CRS {crsread.label_full(_ci)} differs from the given CRS "
                       f"{crsread.label_full(_ci.reproject_to)}; the collection step does not reproject: "
                       "run the single-file step with --source-crs first."]
-            _ci = crsread.dataclasses_replace(_ci, reproject_to=None)
+            import dataclasses as _dc
+            _ci = _dc.replace(_ci, reproject_to=None)
         for n_ in _notes:  # log only (3DT-3544)
             (log.warn if log is not None else print)(f"{os.path.basename(file)}: {n_}")
         if _ci is not None:
             _full = _ci.to_sf_crs()
-            crs = geo.Crs(_full.input, _full.wkt, _full.epsg, _ci.horizontal)
+            _ex = _ci.exact or _ci.horizontal
+            if _ex is _ci.horizontal:
+                crs = geo.Crs(_full.input, _full.wkt, _full.epsg, _ci.horizontal)
+            else:
+                # the exact definition (custom projection, real datum shift), not a near-match EPSG code
+                crs = geo.Crs(_ex.name, _ex.to_wkt("WKT2_2019", pretty=True), None, _ex)
         else:
             crs = geo.NA_CRS
         stats = StatsSet(layout, hdr.point_count)

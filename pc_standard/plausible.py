@@ -50,13 +50,13 @@ def _ll_points(crs, mins, maxs):
     return np.asarray(lon, dtype=float), np.asarray(lat, dtype=float)
 
 
-def check(crs, mins, maxs) -> list[str]:
+def check(crs, mins, maxs, ll=None) -> list[str]:
     """Empty list = plausible; otherwise one sentence per failed test."""
-    hard, soft = classify(crs, mins, maxs)
+    hard, soft = classify(crs, mins, maxs, ll)
     return hard + soft
 
 
-def classify(crs, mins, maxs) -> tuple[list[str], list[str]]:
+def classify(crs, mins, maxs, ll=None) -> tuple[list[str], list[str]]:
     """(hard, soft) reasons why the CRS does not fit the header bounds; both empty = plausible."""
     if crs is None:
         return ["No CRS."], []
@@ -76,7 +76,7 @@ def classify(crs, mins, maxs) -> tuple[list[str], list[str]]:
             return ([f"The coordinates lie {r / 1000:.0f} km from the Earth's centre, not near its surface, "
                     f"but {crs.name} is Earth-centred."], [])
     try:
-        lon, lat = _ll_points(crs, mins, maxs)
+        lon, lat = _ll_points(crs, mins, maxs) if ll is None else ll(crs, mins, maxs)
     except Exception as e:  # noqa: BLE001
         return ([f"The header bounds cannot be transformed from {crs.name} to WGS 84 ({e})."], [])
     if not (np.all(np.isfinite(lon)) and np.all(np.isfinite(lat))

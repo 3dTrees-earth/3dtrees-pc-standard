@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import shutil
 import random
 
 import numpy as np
@@ -84,27 +85,47 @@ def run_single(f: str, output_folder: str, min_density: int, log: RLogger,
     metadata_path = os.path.join(output_folder, fname + ".json")
     metadata_tmp_path = metadata_path + ".tmp"
     log.info(f"Logging to {log_path}")
+    # Earlier outputs are set aside, not deleted: a run that stops puts them back (a rejected
+    # retry never destroys a good result); a finished run removes them.
+    hulls = [os.path.join(output_folder, fname + "_convex_hull_wgs84.GeoJSON"),
+             os.path.join(output_folder, fname + "_convex_hull_local.GeoJSON")]
+    aside = os.path.join(output_folder, f".{fname}.previous.{os.getpid()}")
+    kept = []
+
+    def _set_aside(path):
+        os.makedirs(aside, exist_ok=True)
+        os.replace(path, os.path.join(aside, os.path.basename(path)))
+        kept.append(path)
     if os.path.exists(log_path):
-        os.remove(log_path)
+        _set_aside(log_path)
         log.warn(f"Log {log_path} already existed and has been removed.")
     if os.path.exists(metadata_path):
-        os.remove(metadata_path)
+        _set_aside(metadata_path)
         log.warn(f"Metadata {metadata_path} already existed and has been removed.")
     if os.path.exists(metadata_tmp_path):
-        os.remove(metadata_tmp_path)
+        _set_aside(metadata_tmp_path)
         log.warn(f"Temporary metadata {metadata_tmp_path} already existed and has been removed.")
+    for h_ in hulls:
+        if os.path.exists(h_):
+            _set_aside(h_)
     log.to_file(log_path)
     try:
         _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_tmp_path, min_density,
                          log, res, source_crs, timer)
-    except Rejected:
+    except BaseException:
         import glob as _glob
-        for p in [log_path, metadata_tmp_path, metadata_path, os.path.join(output_folder, fname + "_convex_hull_wgs84.GeoJSON"),
-                  os.path.join(output_folder, fname + "_convex_hull_local.GeoJSON")] \
+        log.to_file(None)
+        for p in [log_path, metadata_tmp_path, metadata_path] + hulls \
                 + _glob.glob(os.path.join(output_folder, f".{fname}.laz.*.tmp")):
             if os.path.exists(p):
                 os.remove(p)
+        for p in kept:
+            os.replace(os.path.join(aside, os.path.basename(p)), p)
+        if os.path.isdir(aside):
+            shutil.rmtree(aside, ignore_errors=True)
         raise
+    if os.path.isdir(aside):
+        shutil.rmtree(aside, ignore_errors=True)
 
 
 def decide_crs(hdr, source_crs, log=None):
@@ -116,7 +137,13 @@ def decide_crs(hdr, source_crs, log=None):
     crs_problems: list = []
     if crs_info is not None:
         from . import plausible
-        crs_problems = plausible.check(crs_info.horizontal, hdr.mins, hdr.maxs)
+        if source_crs:
+            # with --source-crs the file CRS may be reprojected from: test its exact definition
+            # (no low-confidence EPSG guess, degrees of any datum/unit placed through WGS 84)
+            crs_problems = plausible.check(crs_info.exact or crs_info.horizontal, hdr.mins, hdr.maxs,
+                                           ll=crsread.wgs84_points)
+        else:
+            crs_problems = plausible.check(crs_info.horizontal, hdr.mins, hdr.maxs)
         sea = plausible.at_sea(crs_problems)
         # Only when nothing else rules the CRS out: local coordinates under a stale tag (outside its
         # area of use) still fall back to local, as before.
@@ -229,9 +256,9 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
     if extend_z < -100 or extend_z > 5500:
         log.error("Z coordinate range is not plausible: < -100 or > 5500")
 
-    if crs_info is not None and crs_info.reproject_to is not None:
+    if source_crs and crs_info is not None:
         # the header bounds may be stale: check the given CRS's area with the points read
-        crsread.check_reproject_area(crs_info, crs_info.reproject_to, (xr[0], yr[0], zr[0]), (xr[1], yr[1], zr[1]))
+        crsread.recheck_area(crs_info, (xr[0], yr[0], zr[0]), (xr[1], yr[1], zr[1]))
     ring = hull.result()  # R: chull on all points (sampled above 5e8 points, unseeded)
     # Degrees, Earth-centred X/Y and feet are no metric plane: when the coordinates will be
     # converted, the hull and the density come from the converted points (pass B).
@@ -318,7 +345,7 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
                                                       or crs_info.source.startswith("source_crs")):
         # the CRS was found where 1.2.1 did not look (or repaired): write it into the header
         if hdr.version_minor >= 4 or not (crs_info.epsg and crs_info.horizontal.is_projected):
-            rh.set_wkt(crs_info.crs.to_wkt("WKT1_GDAL"))
+            rh.set_wkt(geo.wkt1(crs_info.crs))
         else:
             rh.set_epsg(crs_info.epsg)
         for r in crs_info.repairs:
@@ -346,7 +373,7 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
             crs_out = geo.Crs(f"EPSG:{conv.target_epsg}" if conv.target_epsg else tgt.name,
                               tgt.to_wkt("WKT2_2019", pretty=True), conv.target_epsg, tgt)
             if hdr.version_minor >= 4 or not conv.target_epsg:
-                rh.set_wkt(tgt.to_wkt("WKT1_GDAL"))
+                rh.set_wkt(geo.wkt1(tgt))
             else:
                 rh.set_geokeys_projected(conv.target_epsg)
     log.info("CRS compleate, write outputs.")
@@ -503,7 +530,8 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
                   ("wkt", LOCAL_CS_WKT1)]
     else:
         pj = conv.target if conv is not None else crs_info.crs
-        kind = ("projected" if pj.is_projected else "geographic" if pj.is_geographic else
+        kind = ("compound" if (conv is not None and conv.kind == "reproject" and pj.is_compound) else
+                "projected" if pj.is_projected else "geographic" if pj.is_geographic else
                 "geocentric" if pj.is_geocentric else "compound" if pj.is_compound else "other")
         cblock = [("source", "source_crs" if crs_info.reproject_to is not None else crs_info.source), ("kind", kind),
                   ("epsg", conv.target_epsg if conv is not None else crs_info.epsg), ("name", pj.name),

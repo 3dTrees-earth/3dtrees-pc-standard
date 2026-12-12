@@ -69,12 +69,15 @@ The first failing test returns a reason. A failure is logged as "CRS NAME not us
 
 ## 5. Combine with `--source-crs` (`crsread.resolve`)
 
-| origin | file CRS usable | result | note (`repairs`) |
+| file CRS | given CRS | result | log note |
 |---|---|---|---|
-| uploader | yes | source CRS (or local) | The uploader-confirmed source CRS (…) overrides the file CRS … |
-| uploader | no | source CRS (or local) | Used the uploader-confirmed source CRS (…). |
-| detected | yes | file CRS | The detected source CRS (…) was ignored: the file CRS … is valid. |
-| detected | no | source CRS; `local` → none | Used the detected source CRS …; the file names no usable CRS. / The detected source CRS says the coordinates are local. |
+| none or not usable | any map CRS | given CRS labels the coordinates (area of use checked on header and points) | Used the source CRS (…); the file names no usable CRS. |
+| usable, same (pyproj equivalence; axis order, zero TOWGS84 ignored) | same | nothing changes | The source CRS (…) overrides the file CRS … |
+| WKT and GeoKeys differ, given = the GeoKeys' CRS | GeoKeys CRS | given CRS labels the coordinates | The given CRS … is the one the file's GeoKeys name; used it instead of the WKT record's … |
+| usable, differs | other map CRS | points reprojected from the file CRS (exact definition) into the given CRS; not metric → its UTM zone | File CRS … differs from the given CRS …: reprojected to … |
+| height system | other height datum (or file heights ellipsoidal) | stop: needs a geoid model | — |
+| any | height-only or engineering CRS | stop | — |
+| any | `local` | local coordinates | — |
 
 ## 6. Earth-centred without a CRS (`convert.looks_earth_centred`)
 

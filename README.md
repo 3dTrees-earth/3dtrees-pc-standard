@@ -88,9 +88,9 @@ The full list of branches and messages is in [`docs/decision-tree.md`](docs/deci
 **`NAME.json`**:
 - `before_standardization` / `after_standardization` (the 1.2.1 keys): `bbox`, `point_count`, `crs` (JSON text with `input` and `wkt`), `dimensions` (per attribute), `standardized`. The "after" statistics describe the written file.
 - `tool_version`: `"1.3.0"`.
-- `crs`: `source` (`file_wkt` | `file_geokeys` | `file_citation` | `source_crs_detected` | `source_crs_uploader` | `local`), `kind`, `epsg`, `name`, `wkt`, `repairs`.
+- `crs`: `source` (`file_wkt` | `file_geokeys` | `file_citation` | `source_crs` | `local`), `kind`, `epsg`, `name`, `wkt`, `repairs`; `reprojected_from` when a given CRS was reprojected into.
 - `repairs`: every repair, conversion, dropped record and clamp, as sentences.
-- `conversion`: `source_crs`, `target_crs`, `target_epsg`, `kind`, `method` (`{}` when there was no conversion).
+- `conversion`: `source_crs`, `target_crs`, `target_epsg`, `kind` (`geographic` | `geocentric` | `feet` | `reproject`), `method` (`{}` when there was no conversion).
 - `resources` (`cores`, `memory_mb`) and `steps`: per step `wall_s`, `busy_cores`, `peak_rss_mb`.
 
 **`NAME.log.jsonl`**: logger JSON lines (1.2.1 layout).

@@ -67,9 +67,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--approx-lat", "--approx_lat", dest="approx_lat", type=float, required=False,
                    help="Deprecated. Approximate collection latitude in EPSG:4326. Use --approx-location instead.")
     p.add_argument("--source-crs", "--source_crs", dest="source_crs", type=str, required=False, default=None,
-                   help="CRS of the input coordinates: an EPSG code, a WKT string, or 'local'. Set by a "
-                        "person (the uploader, or the team from a documented source), so it overrides the "
-                        "file's CRS. The run stops if it cannot fit the coordinates.")
+                   help="CRS named by a person (the uploader, or the team from a documented source): an EPSG "
+                        "code, a WKT string, or 'local'. No usable CRS in the file: it labels the coordinates. A "
+                        "usable file CRS that differs: the points are reprojected into it (a CRS the file's "
+                        "GeoKeys name only labels). The run stops if it cannot fit the coordinates.")
     return p
 
 

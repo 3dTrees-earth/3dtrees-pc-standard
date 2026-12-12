@@ -37,8 +37,9 @@ class CrsInfo:
     repairs: list = field(default_factory=list)
     raw: str = ""               # the text the CRS was read from
     reproject_to: object = None  # CrsInfo of a given --source-crs that differs from this (file) CRS
-    alternatives: list = field(default_factory=list)  # other horizontal EPSG codes the file names (GeoKeys)
+    geokeys: object = None      # CrsInfo the file's GeoKeys name, when they differ from the WKT record
     exact: object = None        # the horizontal CRS as defined (a non-zero datum shift kept, no EPSG guess)
+    ellipsoidal_z: bool = False  # the definition has an ellipsoidal height axis (3D geographic/projected, ECEF)
 
     @property
     def name(self) -> str:
@@ -280,6 +281,8 @@ def _in_area(code: int, centre) -> bool:
 def _finish(source, crs, repairs, raw, centre=None) -> CrsInfo:
     pyproj = _pyproj()
     exact = _exact_horizontal(crs)
+    _o = crs.source_crs if crs.is_bound else crs
+    ell = bool(not _o.is_compound and (_o.is_geocentric or (len(_o.axis_info) > 2 and (_o.is_geographic or _o.is_projected))))
     if crs.is_bound:
         repairs.append("Dropped the datum shift (TOWGS84 / BoundCRS) and used its source CRS.")
         crs = crs.source_crs
@@ -319,7 +322,7 @@ def _finish(source, crs, repairs, raw, centre=None) -> CrsInfo:
             pass
     if exact is not None and not exact.is_bound and _equivalent(exact, horizontal):
         exact = horizontal
-    return CrsInfo(source, crs, horizontal, epsg, repairs, raw, exact=exact)
+    return CrsInfo(source, crs, horizontal, epsg, repairs, raw, exact=exact, ellipsoidal_z=ell)
 
 
 def _vertical_code(gk) -> int | None:
@@ -369,8 +372,14 @@ def _note_geokey_conflict(hdr, info: "CrsInfo") -> None:
         parts.append(f"the height EPSG:{keys_v} where the WKT has EPSG:{wkt_v}")
     elif keys_v is not None and wkt_v is None and not info.crs.is_compound:
         parts.append(f"the height EPSG:{keys_v} where the WKT names no height system")
-    if keys_h is not None and info.epsg is not None and keys_h != info.epsg:
-        info.alternatives.append(keys_h)
+    alt = None
+    if keys_h is not None:
+        try:
+            alt = _finish("file_geokeys", _with_vertical(_pyproj().CRS.from_epsg(keys_h), gk, []), [], f"EPSG:{keys_h}")
+        except Exception:  # noqa: BLE001
+            alt = None
+    if alt is not None and (not same_crs(alt, info) or _vcode(vertical_of(alt)) != _vcode(vertical_of(info))):
+        info.geokeys = alt
     if parts:
         info.repairs.append("The GeoKeys name " + " and ".join(parts) + "; used the WKT record. "
                             "Give --source-crs if the GeoKeys are right.")
@@ -451,7 +460,18 @@ def parse_source_crs(value: str):
         raise ValueError("it is neither an EPSG code, nor WKT, nor \"local\"")
     info = _finish(source, crs, repairs, v)
     ex = info.exact
-    if ex is not None and not ex.is_bound and not _equivalent(ex, info.horizontal):
+    if ex is not None and ex.is_bound:
+        # a real datum shift (TOWGS84) is part of what the person gave: keep it, also when labelling
+        info.horizontal = ex
+        if info.crs.is_compound:
+            try:
+                info.crs = pyproj.crs.CompoundCRS(name=info.crs.name, components=[ex, info.crs.sub_crs_list[1]])
+            except Exception:  # noqa: BLE001
+                pass
+        else:
+            info.crs = ex
+        info.repairs = [r for r in info.repairs if not r.startswith("Dropped the datum shift")]
+    elif ex is not None and not _equivalent(ex, info.horizontal):
         # the EPSG code was only a guess (e.g. confidence 25): the given definition stays
         info.horizontal = ex
         info.crs = ex if not info.crs.is_compound else \
@@ -484,17 +504,20 @@ def resolve(file_info, source_value, mins, maxs):
             raise Rejected(f"The source CRS {src.name} has no map coordinates (it is "
                            f"{'a height system only' if src.crs.is_vertical else 'an engineering or local CRS'}); "
                            "give a projected, geographic or Earth-centred CRS, or 'local'.")
-    if src is not None and file_info is not None and _file_names_it(file_info, src):
+    if src is not None and file_info is not None and _given_is_geokeys(file_info, src):
         # The file names this CRS too (GeoKeys against the WKT, upload form's "which one are the
         # points in?"): the person chose which of the file's records is right, so it labels the points.
-        notes.append(f"The given CRS {label(src)} is the one the file's GeoKeys name; used it instead of the "
-                     f"WKT record's {label(file_info)} (no reprojection).")
-    elif src is not None and file_info is not None and (not same_crs(src, file_info) or _height_units_differ(file_info, src)):
+        notes.append(f"The given CRS {label_full(src)} is the one the file's GeoKeys name; used it instead of the "
+                     f"WKT record's {label_full(file_info)} (no reprojection).")
+        file_info = file_info.geokeys
+    if src is not None and file_info is not None:
+        _check_heights(file_info, src)
+    if src is not None and file_info is not None and (not same_crs(src, file_info) or _height_units_differ(file_info, src)):
         # Kilian, 11 Dec 2026: a usable file CRS that differs from the given one is reprojected into
         # the given CRS (the file says where the points are, the person says where they should be).
         return _reproject(file_info, src, mins, maxs)
     if src is not None:
-        hard, soft = plausible.classify(src.horizontal, mins, maxs)
+        hard, soft = plausible.classify(src.exact or src.horizontal, mins, maxs, ll=wgs84_points)
         if hard:
             raise Rejected(f"The source CRS {src.name} does not fit the data: {hard[0].rstrip('.')}.")
         sea = plausible.at_sea(soft)
@@ -513,6 +536,13 @@ def resolve(file_info, source_value, mins, maxs):
                                               components=[src.crs, vertical])
             src = _finish("source_crs", compound, [], f"{src.raw} + {vertical.name}")
             notes.append(f"Kept the file's height system {vertical.name} with the source CRS.")
+    if src is not None:
+        try:
+            lon, lat = wgs84_points(src.exact or src.horizontal, mins, maxs)
+        except Exception:  # noqa: BLE001
+            lon = lat = None
+        if lon is not None:
+            check_given_area(src, lon, lat, "the data")
     name = "local coordinates" if is_local else src.name
     if file_info is not None:
         notes.append(f"The source CRS ({name}) overrides the file CRS {file_info.name}.")
@@ -543,7 +573,28 @@ def _exact_horizontal(crs):
         h = c
     if h.is_bound and not _shift_nonzero(h):
         h = h.source_crs
+    if not h.is_bound and h.is_projected and len(h.axis_info) > 2:
+        h = h.to_2d()  # ellipsoidal height axis: the height meaning is read from the full CRS
     return h
+
+
+def is_ellipsoidal(info) -> bool:
+    """Z of this CRS is an ellipsoidal height (Earth-centred, 3D geographic or 3D projected)."""
+    if info.ellipsoidal_z:
+        return True
+    c = _base(info.crs)
+    if c is None or c.is_compound:
+        return False
+    return bool(c.is_geocentric or (len(c.axis_info) > 2 and (c.is_geographic or c.is_projected)))
+
+
+def _vcode(v):
+    if v is None:
+        return None
+    try:
+        return v.to_epsg(min_confidence=70) or v.name
+    except Exception:  # noqa: BLE001
+        return v.name
 
 
 def _base(crs):
@@ -602,10 +653,78 @@ def _height_units_differ(file_info, src) -> bool:
     return same_datum and abs(fu - gu) > 1e-12
 
 
-def _file_names_it(file_info, src) -> bool:
-    """The given CRS is another CRS the file itself names (its GeoKeys, where the WKT says otherwise)."""
-    code = src.epsg or (src.horizontal.to_epsg(min_confidence=90) if src.horizontal is not None else None)
-    return code is not None and code in (file_info.alternatives or []) and not same_crs(src, file_info)
+def _given_is_geokeys(file_info, src) -> bool:
+    """The given CRS is the one the file's GeoKeys name, where the WKT record names another
+    (horizontal or height): the person chose between the file's own records."""
+    alt = file_info.geokeys
+    if alt is None or not same_crs(src, alt):
+        return False
+    gv = vertical_of(src)
+    if gv is not None and _vcode(gv) != _vcode(vertical_of(alt)):
+        return False
+    return not same_crs(src, file_info) or _vcode(gv) != _vcode(vertical_of(file_info))
+
+
+def _check_heights(file_info, src):
+    """A given height system of another datum than the file's (or than ellipsoidal heights) would
+    need a geoid model: stop instead of relabelling or silently keeping the heights."""
+    from .validate import Rejected
+    gv = vertical_of(src)
+    if gv is None:
+        return
+    fv = vertical_of(file_info)
+    if fv is not None:
+        if fv.datum is not None and gv.datum is not None and fv.datum.name == gv.datum.name:
+            return
+        have = fv.name
+    elif is_ellipsoidal(file_info):
+        have = "ellipsoidal heights"
+    else:
+        return
+    raise Rejected(f"The file has {have}; the given CRS names {gv.name}. Converting heights between "
+                   "datums needs a geoid model, which this tool does not apply: give the horizontal CRS "
+                   "alone to keep the file's heights, or a CRS with the same height datum.")
+
+
+def check_given_area(src, lon, lat, what="the data"):
+    """Stop when the points (lon, lat in WGS 84) lie outside the given CRS's area of use (+ margin);
+    a compound CRS's own area (e.g. a national height system) counts."""
+    from . import plausible
+    from .validate import Rejected
+    import numpy as np
+    lon, lat = np.asarray(lon, dtype=float), np.asarray(lat, dtype=float)
+    if not (np.all(np.isfinite(lon)) and np.all(np.isfinite(lat))):
+        return
+    aou = None
+    for c in (src.crs, _base(src.exact or src.horizontal)):
+        try:
+            aou = _base(c).area_of_use
+        except Exception:  # noqa: BLE001
+            aou = None
+        if aou is not None:
+            break
+    if aou is None:
+        return
+    m = plausible.MARGIN_DEG
+    inside = _in_lon(lon, aou.west, aou.east, m) & (lat >= aou.south - m) & (lat <= aou.north + m)
+    if not bool(np.all(inside)):
+        raise Rejected(f"The source CRS {src.name} does not fit the data: {what} (centre {lon[0]:.4f}, "
+                       f"{lat[0]:.4f}) lie outside its area of use ({aou.name.split(':')[0].rstrip('.')}).")
+
+
+def recheck_area(info, mins, maxs):
+    """After the points are read: the given CRS's area of use with the real bounds (the header may
+    be stale). ``info`` is the resolved CrsInfo of a run with --source-crs."""
+    if info is None:
+        return
+    if info.reproject_to is not None:
+        check_reproject_area(info, info.reproject_to, mins, maxs)
+        return
+    try:
+        lon, lat = wgs84_points(info.exact or info.horizontal, mins, maxs)
+    except Exception:  # noqa: BLE001
+        return
+    check_given_area(info, lon, lat, "the points read")
 
 
 def label(info) -> str:
@@ -693,7 +812,3 @@ def _reproject(file_info, src, mins, maxs):
             f"reprojected to {label_full(src)}{metric_note}")
     return dataclasses.replace(file_info, repairs=list(file_info.repairs), reproject_to=src), [note]
 
-
-def dataclasses_replace(info, **kw):
-    import dataclasses
-    return dataclasses.replace(info, **kw)

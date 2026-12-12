@@ -195,8 +195,9 @@ def plan_reproject(file_info, given, mins, maxs) -> Conversion:
     src_b, tgt_b = crsread._base(src_h), crsread._base(tgt_h)
     lon, lat = crsread.wgs84_points(src_h, mins, maxs)
     lon, lat = float(lon[0]), float(lat[0])
-    unit = (tgt_b.axis_info[0].unit_name or "") if tgt_b.axis_info else ""
-    if tgt_b.is_geographic or tgt_b.is_geocentric or "foot" in unit.lower():
+    factor = tgt_b.axis_info[0].unit_conversion_factor if tgt_b.axis_info else 1.0
+    if tgt_b.is_geographic or tgt_b.is_geocentric or (tgt_b.is_projected and abs(factor - 1.0) > 1e-12):
+        # not in metres (degrees, Earth-centred, feet, kilometres): metric output in its UTM zone
         final_h, code = _target_for(tgt_b, lon, lat)
     else:
         final_h = tgt_h
@@ -204,7 +205,7 @@ def plan_reproject(file_info, given, mins, maxs) -> Conversion:
         if code is None and not tgt_h.is_bound:
             code = tgt_h.to_epsg(min_confidence=90)
     fv, gv = crsread.vertical_of(file_info), crsread.vertical_of(given)
-    ellipsoidal = src_b.is_geocentric or (src_b.is_geographic and len(src_b.axis_info) > 2)
+    ellipsoidal = crsread.is_ellipsoidal(file_info)
     vertical_out, z_factor, height_note = None, 1.0, ""
     if fv is not None:
         vertical_out, z_factor = _vertical_in_metres(fv)

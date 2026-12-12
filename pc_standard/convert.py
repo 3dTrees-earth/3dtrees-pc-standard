@@ -126,6 +126,14 @@ def plan(crs, mins, maxs, vertical=None) -> Conversion | None:
     centre = [(a + b) / 2 for a, b in zip(mins, maxs)]
     if crs.is_geographic:
         lon, lat = centre[0], centre[1]
+        if not crs.equals(pyproj.CRS.from_epsg(4326), ignore_axis_order=True):
+            # another prime meridian or angle unit: the UTM zone comes from the WGS 84 position
+            try:
+                from . import crsread
+                ll = crsread.wgs84_points(crs, mins, maxs)
+                lon, lat = float(ll[0][0]), float(ll[1][0])
+            except Exception:  # noqa: BLE001
+                pass
         kind = "geographic"
         z_factor = 1.0
     elif crs.is_geocentric:

@@ -174,7 +174,8 @@ def run_collection(f: str, output_folder: str, approx_lon, approx_lat, res: Reso
             # A 1.3.0 single-file output already passed this test, or carries the CRS a person
             # gave with --source-crs, which the collection step may not receive (Galaxy
             # wrapper). Only hard reasons (the data cannot be in this CRS) drop it here.
-            hard, soft = plausible.classify(_ci.exact or _ci.horizontal, hdr.mins, hdr.maxs, ll=crsread.wgs84_points)
+            hard, soft = plausible.classify(_ci.exact or _ci.horizontal, hdr.mins, hdr.maxs, ll=crsread.wgs84_points,
+                                            circular=True)
             if hard or (soft and not _is_std130_output(hdr)):
                 _ci = None
         _ci, _notes = crsread.resolve(_ci, source_crs, hdr.mins, hdr.maxs)

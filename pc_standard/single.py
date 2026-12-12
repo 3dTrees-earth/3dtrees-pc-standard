@@ -100,6 +100,7 @@ def run_single(f: str, output_folder: str, min_density: int, log: RLogger,
     aside = None
     kept = []
     laz_existed = os.path.lexists(final_laz)
+    stage = None
 
     def _restore():
         for p_ in kept:
@@ -122,30 +123,30 @@ def run_single(f: str, output_folder: str, min_density: int, log: RLogger,
                 kept.append(p_)
                 if msg:
                     log.warn(msg)
-        if os.path.lexists(final_laz) and not os.path.islink(final_laz):
-            # a hard link keeps the previous LAZ restorable after the final replace
-            if aside is None:
-                aside = tempfile.mkdtemp(prefix=f".{fname}.previous.", dir=output_folder)
-            try:
-                os.link(final_laz, os.path.join(aside, os.path.basename(final_laz)))
-                kept.append(final_laz)
-            except OSError:
-                pass
+        # new files are written into a private staging folder; the previous LAZ is only replaced by
+        # the very last step, after the hull and the metadata are in place
+        stage = tempfile.mkdtemp(prefix=f".{fname}.staging.", dir=output_folder)
     except BaseException:
         _restore()
         raise
     log.to_file(log_path)
     try:
         _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_tmp_path, min_density,
-                         log, res, source_crs, timer)
+                         log, res, source_crs, timer, stage=stage)
     except BaseException:
         log.to_file(None)
-        for p_ in ours + [os.path.join(output_folder, f".{fname}.laz.{os.getpid()}.tmp")] \
-                + ([final_laz] if not laz_existed else []):
-            if os.path.lexists(p_):
-                os.remove(p_)
-        _restore()
+        try:
+            for p_ in ours + ([final_laz] if not laz_existed else []):
+                try:
+                    if os.path.lexists(p_) and not os.path.isdir(p_):
+                        os.remove(p_)
+                except OSError:
+                    pass
+        finally:
+            _restore()
+            shutil.rmtree(stage, ignore_errors=True)
         raise
+    shutil.rmtree(stage, ignore_errors=True)
     if aside is not None:
         shutil.rmtree(aside, ignore_errors=True)
 
@@ -163,7 +164,7 @@ def decide_crs(hdr, source_crs, log=None):
             # with --source-crs the file CRS may be reprojected from: test its exact definition
             # (no low-confidence EPSG guess, degrees of any datum/unit placed through WGS 84)
             crs_problems = plausible.check(crs_info.exact or crs_info.horizontal, hdr.mins, hdr.maxs,
-                                           ll=crsread.wgs84_points)
+                                           ll=crsread.wgs84_points, circular=True)
         else:
             crs_problems = plausible.check(crs_info.horizontal, hdr.mins, hdr.maxs)
         sea = plausible.at_sea(crs_problems)
@@ -185,7 +186,7 @@ def decide_crs(hdr, source_crs, log=None):
 
 
 def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_tmp_path, min_density,
-                     log, res, source_crs=None, timer=None):
+                     log, res, source_crs=None, timer=None, stage=None):
     from .validate import Rejected
     log.info(f"Attempting to read file directly: {f}")
     log.info(f"File size: {os.path.getsize(f)} bytes")
@@ -454,7 +455,8 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
     final_path = os.path.join(output_folder, output_file)
     # write to a temporary name: the output may have the input's name (Galaxy: ./input.laz),
     # possibly a symlink to the source dataset, and the input is still read while writing
-    out_path = os.path.join(output_folder, f".{output_file}.{os.getpid()}.tmp")
+    out_path = os.path.join(stage, output_file) if stage else \
+        os.path.join(output_folder, f".{output_file}.{os.getpid()}.tmp")
     writer = LasWriter(out_path, version_major=1, version_minor=4, header_size=375,
                        file_source_id=hdr.file_source_id, global_encoding=0x10, guid=hdr.guid,
                        creation_day=hdr.creation_day, creation_year=hdr.creation_year, point_format=lay.pf_out,
@@ -582,10 +584,12 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
     doc = RList.named([("before_standardization", pre), ("after_standardization", post),
                        ("crs", crs_block),
                        ("repairs", RVec("chr", repairs_all, asis=True)), ("conversion", conv_block)])
+    if stage:
+        metadata_tmp_path = os.path.join(stage, os.path.basename(metadata_path))
     with open(metadata_tmp_path, "w", encoding="utf-8") as fh:
         fh.write(dumps_pretty(doc) + "\n")
-    os.replace(out_path, final_path)  # verified: put the file under its final name
     os.replace(metadata_tmp_path, metadata_path)
+    os.replace(out_path, final_path)  # verified, sidecars in place: the LAZ goes last
 
 
 def _may_convert(crs_info) -> bool:

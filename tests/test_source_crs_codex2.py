@@ -238,8 +238,10 @@ def test_horizontal_only_choice_keeps_the_wkt_height(tmp_path):
     out = tmp_path / "o"
     assert run_tool(p, out, "--source-crs", "26918") == 0
     crs = pts(out / "a.laz")[3]
-    assert crs.is_compound and crs.sub_crs_list[1].to_epsg() == 6360  # NAVD88 feet stays, Z unchanged
-    same_xyz(p, out / "a.laz")
+    assert crs.is_compound and crs.sub_crs_list[1].to_epsg() == 5703  # NAVD88 kept, metric output
+    a, b = laspy.read(p), laspy.read(str(out / "a.laz"))
+    np.testing.assert_allclose(np.asarray(b.x), np.asarray(a.x), rtol=0, atol=0.0015)
+    np.testing.assert_allclose(np.asarray(b.z), np.asarray(a.z) * 0.3048006096, rtol=0, atol=0.002)
 
 
 def test_user_defined_geokeys_choice_relabels(tmp_path):

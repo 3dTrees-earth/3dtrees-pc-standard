@@ -117,7 +117,7 @@ def _vertical_in_metres(vertical):
     return (pyproj.CRS.from_epsg(code) if code else metric), factor
 
 
-def plan(crs, mins, maxs, vertical=None) -> Conversion | None:
+def plan(crs, mins, maxs, vertical=None, wgs84_zone=False) -> Conversion | None:
     """The conversion to apply for ``crs`` (horizontal/geocentric pyproj CRS), or None.
     ``vertical``: the vertical part of a compound input CRS, kept in the output."""
     pyproj = geo._pyproj()
@@ -128,7 +128,8 @@ def plan(crs, mins, maxs, vertical=None) -> Conversion | None:
         lon, lat = centre[0], centre[1]
         pm = crs.prime_meridian
         unit = crs.axis_info[0].unit_name.lower() if crs.axis_info else "degree"
-        if (pm is not None and abs(pm.longitude) > 1e-12) or "degree" not in unit:
+        if wgs84_zone and ((pm is not None and abs(pm.longitude) > 1e-12) or "degree" not in unit):
+            # with --source-crs only (1.3.0 zones kept otherwise): another prime meridian or unit
             # another prime meridian or angle unit: the UTM zone comes from the WGS 84 position
             try:
                 from . import crsread
@@ -218,6 +219,9 @@ def plan_reproject(file_info, given, mins, maxs) -> Conversion:
     ellipsoidal = crsread.is_ellipsoidal(file_info)
     vertical_out, z_factor, height_note = None, 1.0, ""
     if fv is not None:
+        # the file's height system and unit stay, as on the path without reprojection (consistent
+        # tiles); only a given height system of the same datum in another unit converts Z into it
+        # metric output (as every converted input): the file's height datum, in metres
         vertical_out, z_factor = _vertical_in_metres(fv)
         if gv is not None and not (fv.datum and gv.datum and fv.datum.name == gv.datum.name):
             height_note = f"; heights kept in {vertical_out.name} (the given {gv.name} would need a datum transformation)"

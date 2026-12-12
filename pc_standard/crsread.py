@@ -553,8 +553,10 @@ def resolve(file_info, source_value, mins, maxs):
         if not relabel:
             check_supported(file_info, "file's CRS")  # also when it equals the given one (units, height axis)
         _check_heights(file_info, src)
-    if src is not None and file_info is not None and not relabel and \
-            (not same_crs(src, file_info) or _height_units_differ(file_info, src)):
+    if src is not None and file_info is not None and (
+            (not relabel and (not same_crs(src, file_info) or _height_units_differ(file_info, src)
+                              or _height_not_metric(file_info)))
+            or (relabel and same_crs(src, file_info) and _height_not_metric(file_info))):
         check_supported(file_info, "file's CRS")
         # Kilian, 11 Dec 2026: a usable file CRS that differs from the given one is reprojected into
         # the given CRS (the file says where the points are, the person says where they should be).
@@ -683,6 +685,16 @@ def vertical_of(info):
     if c.is_bound:
         c = c.source_crs
     return next((x for x in c.sub_crs_list if x.is_vertical), None) if c.is_compound else None
+
+
+def _height_not_metric(file_info) -> bool:
+    """With --source-crs every output is metric: a height system in feet goes the reprojection way
+    (same horizontal CRS, Z converted to metres in the same height datum)."""
+    fv = vertical_of(file_info)
+    try:
+        return fv is not None and abs(fv.axis_info[0].unit_conversion_factor - 1.0) > 1e-12
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def _height_units_differ(file_info, src) -> bool:
@@ -972,7 +984,7 @@ def _meter_repair_mismatch(info):
     if not _geogcs_angle_unit_is_meter(raw):
         return None
     pyproj = _pyproj()
-    for m in re.finditer(r"(?i)TOWGS84\s*\[([^\]]*)\]", raw):
+    for m in re.finditer(r"(?i)TOWGS84\s*[\[(]([^\])]*)[\])]", raw):
         if any(abs(float(x)) > 1e-12 for x in re.findall(r"-?\d+(?:\.\d*)?(?:[eE][-+]?\d+)?", m.group(1))):
             return "its WKT has the \"Meter\" angle unit and a datum shift (TOWGS84); it cannot be repaired safely"
     i = raw.upper().find("GEOGCS[")

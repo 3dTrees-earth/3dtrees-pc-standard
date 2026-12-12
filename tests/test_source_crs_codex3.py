@@ -164,7 +164,8 @@ def test_geokeys_only_user_defined_keeps_its_height(tmp_path, capsys):
     out = tmp_path / "o"
     assert run_tool(p, out, "--source-crs", "32618") == 0
     a, (x, y, z, crs) = laspy.read(p), pts(out / "a.laz")
-    assert crs.is_compound and "NAVD88" in crs.sub_crs_list[1].name
+    # metric output: NAVD88 in metres, Z converted
+    assert crs.is_compound and crs.sub_crs_list[1].to_epsg() == 5703
     np.testing.assert_allclose(z, np.asarray(a.z) * 0.3048006096, rtol=0, atol=0.002)
     assert run_tool(p, tmp_path / "o2", "--source-crs", "EPSG:26918+3855") == 1
 
@@ -317,7 +318,7 @@ def test_geokeys_height_next_to_a_wkt_without_height(tmp_path):
     out = tmp_path / "o"
     assert run_tool(p, out, "--source-crs", "32618") == 0
     a, (x, y, z, crs) = laspy.read(p), pts(out / "a.laz")
-    assert crs.is_compound and "NAVD88" in crs.sub_crs_list[1].name
+    assert crs.is_compound and crs.sub_crs_list[1].to_epsg() == 5703
     np.testing.assert_allclose(z, np.asarray(a.z) * 0.3048006096, rtol=0, atol=0.002)
 
 
@@ -487,3 +488,53 @@ def test_meter_wkt_with_a_spaced_datum_shift_stops(tmp_path):
     e, n = pyproj.Transformer.from_crs(25832, 31467, always_xy=True).transform(413000, 5318000)
     p = make_las(tmp_path / "a.las", pf=6, version="1.4", wkt=w, x0=e, y0=n)
     assert run_tool(p, tmp_path / "o", "--source-crs", "25832") == 1
+
+
+
+# review 9 ------------------------------------------------------------------------------------
+def test_tiles_with_and_without_reprojection_keep_one_height_unit(tmp_path):
+    outs = []
+    for name, crs in (("t1", "EPSG:26918+6360"), ("t2", "EPSG:32618+6360")):
+        p = make_las(tmp_path / f"{name}.las", pf=6, version="1.4", wkt=pyproj.CRS(crs).to_wkt("WKT1_GDAL"),
+                     x0=486300, y0=4422200, z0=100, extent=50)
+        assert run_tool(p, tmp_path / name, "--source-crs", "26918") == 0
+        outs.append(pts(tmp_path / name / f"{name}.laz"))
+    # both tiles metric: NAVD88 in metres, same Z
+    assert outs[0][3].sub_crs_list[1].to_epsg() == outs[1][3].sub_crs_list[1].to_epsg() == 5703
+    assert abs(float(np.mean(outs[0][2])) - float(np.mean(outs[1][2]))) < 0.01
+    assert abs(float(np.mean(outs[0][2])) - 105 * 0.3048006096) < 2
+
+
+def test_no_flag_prime_meridian_zone_unchanged(tmp_path):
+    p = make_las(tmp_path / "a.las", pf=6, version="1.4", wkt=pyproj.CRS(4809).to_wkt("WKT1_GDAL"),
+                 x0=1.9, y0=50.5, z0=100, extent=0.0001, scale=(1e-8, 1e-8, 0.001), offset=(1.0, 50.0, 0))
+    out = tmp_path / "o"
+    assert run_tool(p, out) == 0
+    assert json.load(open(out / "a.json"))["crs"]["epsg"] == 32631  # 1.3.0 zone from the raw longitude
+
+
+def test_stale_horizontal_with_declared_metre_heights_stops(tmp_path):
+    keys = [(3072, 0, 1, 26918), (4099, 0, 1, 9001)]
+    p = make_las(tmp_path / "a.las", epsg=None, x0=2690000, y0=235000, z0=100, extent=100,
+                 vlrs=(laspy.VLR("LASF_Projection", 34735, "", geokeys((1024, 0, 1, 1), *keys)),))
+    assert run_tool(p, tmp_path / "o", "--source-crs", "2272") == 1
+
+
+def test_meter_wkt_with_a_parenthesised_datum_shift_stops(tmp_path):
+    w = pyproj.CRS(5677).to_wkt("WKT1_GDAL").replace('AUTHORITY["EPSG","6314"]]', 'TOWGS84(100,200,300,0,0,0,0),AUTHORITY["EPSG","6314"]]', 1)
+    w = w.replace('UNIT["degree",0.0174532925199433,AUTHORITY["EPSG","9122"]]', 'UNIT["Meter",1]', 1)
+    e, n = pyproj.Transformer.from_crs(25832, 31467, always_xy=True).transform(413000, 5318000)
+    p = make_las(tmp_path / "a.las", pf=6, version="1.4", wkt=w, x0=e, y0=n)
+    assert run_tool(p, tmp_path / "o", "--source-crs", "25832") == 1
+
+
+def test_every_output_with_a_source_crs_has_metric_heights(tmp_path):
+    # relabel to the GeoKeys' feet height system: Z still ends in metres of the same datum
+    w = pyproj.CRS("EPSG:26918+5703").to_wkt("WKT1_GDAL")
+    p = _wkt_keys(tmp_path, "a.las", w, [(3072, 0, 1, 26918), (4096, 0, 1, 6360)])
+    out = tmp_path / "o"
+    assert run_tool(p, out, "--source-crs", "EPSG:26918+6360") == 0
+    a, (x, y, z, crs) = laspy.read(p), pts(out / "a.laz")
+    assert crs.sub_crs_list[1].axis_info[0].unit_conversion_factor == 1.0
+    np.testing.assert_allclose(z, np.asarray(a.z) * 0.3048006096, rtol=0, atol=0.002)
+    np.testing.assert_allclose(x, np.asarray(a.x), rtol=0, atol=0.0015)

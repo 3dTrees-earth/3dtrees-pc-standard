@@ -7,7 +7,7 @@ stderr for stops, log/`repairs` entries otherwise). Use this list to draw the fi
 ## 0. Options (`cli.main`)
 
 - Bad option values stop with argparse's message (exit 1).
-  This covers `--source-crs-origin` other than `detected`/`uploader`, `--approx-location` without two numbers, and `--approx-location` together with `--approx-lon/--approx-lat`.
+  This covers `--approx-location` without two numbers, and `--approx-location` together with `--approx-lon/--approx-lat`.
 - Cores = `GALAXY_SLOTS`; else the cgroup CPU quota; else min(8, the CPUs the process may use). Memory = `GALAXY_MEMORY_MB`; else the cgroup limit; else 8192 MB.
 
 ## 1. Input checks (`validate.check_input`) — STOP, nothing written

@@ -441,6 +441,10 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
             if conv is None and explicit and crsread._height_not_metric(crs_info):
                 # metric output with --source-crs: a height system in feet becomes metres of its datum
                 conv = convert.plan_reproject(crs_info, crs_info, (xr[0], yr[0], zr[0]), (xr[1], yr[1], zr[1]))
+                if conv is not None:
+                    # only Z changes: keep the file's X/Y scale and offset (no 1 mm requantisation)
+                    conv.scale = (hdr.scale[0], hdr.scale[1], conv.scale[2])
+                    conv.offset = (hdr.offset[0], hdr.offset[1], conv.offset[2])
         if conv is not None:
             log.warn(conv.method)
             tgt = conv.target

@@ -104,3 +104,66 @@ def test_collection_with_a_target_checks_the_height_system(tmp_path):
             shutil.copy(t, folder / t.name)
         rc = run_tool(folder, tmp_path / f"o_{case}", "--target-crs", target, method="collection")
         assert (rc == 0) is ok, case
+
+
+# review 12 -----------------------------------------------------------------------------------
+def test_height_only_conversion_keeps_xy_exactly(tmp_path):
+    p = make_las(tmp_path / "a.las", pf=6, version="1.4", wkt=_wkt("EPSG:26918+6360"), x0=486300.1234,
+                 y0=4422200.5678, z0=100, extent=5, scale=(0.0001, 0.0001, 0.001))
+    out = tmp_path / "o"
+    assert run_tool(p, out, "--source-crs", "26918") == 0
+    a, b = laspy.read(p), laspy.read(out / "a.laz")
+    np.testing.assert_array_equal(np.asarray(b.x), np.asarray(a.x))
+    np.testing.assert_array_equal(np.asarray(b.y), np.asarray(a.y))
+    np.testing.assert_allclose(np.asarray(b.z), np.asarray(a.z) * 1200 / 3937, atol=0.002)
+
+
+def _coll(tmp_path, name, files, *flags):
+    folder = tmp_path / name
+    folder.mkdir()
+    for f in files:
+        shutil.copy(f, folder / f.name)
+    return run_tool(folder, tmp_path / f"o_{name}", *flags, method="collection")
+
+
+def test_collection_rejects_feet_or_depth_heights(tmp_path):
+    a = make_las(tmp_path / "a.las", pf=6, version="1.4", wkt=_wkt("EPSG:26918+5703"), x0=486300, y0=4422200)
+    b = make_las(tmp_path / "b.las", pf=6, version="1.4", wkt=_wkt("EPSG:26918+6360"), x0=486320, y0=4422200)
+    c = make_las(tmp_path / "c.las", pf=6, version="1.4", wkt=_wkt("EPSG:26918+6357"), x0=486320, y0=4422200)
+    from pathlib import Path
+    a, b, c = Path(a), Path(b), Path(c)
+    assert _coll(tmp_path, "k1", [a, b], "--target-crs", "EPSG:26918+5703") != 0
+    assert _coll(tmp_path, "k2", [a, c], "--target-crs", "EPSG:26918+5703") != 0
+    assert _coll(tmp_path, "k3", [a, c], "--target-crs", "26918") != 0
+    assert _coll(tmp_path, "k4", [a], "--target-crs", "EPSG:26918+5703") == 0
+
+
+def test_collection_with_a_target_does_not_relabel_tiles_first(tmp_path):
+    from pathlib import Path
+    a = Path(make_las(tmp_path / "a.las", epsg=32632))
+    b = Path(make_las(tmp_path / "b.las", epsg=32633, x0=413020.0))
+    assert _coll(tmp_path, "k", [a, b], "--source-crs", "25832", "--target-crs", "25832") != 0
+
+
+def test_height_system_area_is_checked(tmp_path, capsys):
+    e, n = pyproj.Transformer.from_crs(4326, 25832, always_xy=True).transform(9.3, 44.9)  # Italy
+    p = make_las(tmp_path / "a.las", epsg=25832, x0=e, y0=n, extent=5)
+    assert run_tool(p, tmp_path / "o", "--source-crs", "EPSG:25832+7837") == 1
+    assert "height system" in capsys.readouterr().err
+
+
+def test_target_only_collection_across_the_antimeridian(tmp_path):
+    p = make_las(tmp_path / "a.las", epsg=4326, x0=-179.0, y0=66.3, z0=100, extent=0.001,
+                 scale=(1e-7, 1e-7, 0.001), offset=(-180.0, 66.0, 0.0))
+    out = tmp_path / "s"
+    assert run_tool(p, out, "--target-crs", "32660") == 0
+    assert _coll(tmp_path, "k", [out / "a.laz"], "--target-crs", "32660") == 0
+
+
+def test_local_collection_with_broken_geokeys(tmp_path):
+    asc = b"abc|\0"
+    keys = geokeys((1024, 0, 1, 1), (3072, 34737, len(asc), 0))
+    vlrs = (laspy.VLR("LASF_Projection", 34735, "", keys), laspy.VLR("LASF_Projection", 34737, "", asc))
+    from pathlib import Path
+    p = Path(make_las(tmp_path / "a.las", epsg=None, vlrs=vlrs))
+    assert _coll(tmp_path, "k", [p], "--source-crs", "local", "--target-crs", "junk") == 0

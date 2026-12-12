@@ -174,22 +174,34 @@ def run_collection(f: str, output_folder: str, approx_lon, approx_lat, res: Reso
             raise Rejected(f"{os.path.basename(file)}: {e}") from e
         layout = column_layout(hdr)
         from . import crsread
-        _ci = crsread.read_crs(hdr)
-        if (source_crs or target_crs) and not (source_crs and source_crs.strip().lower() == "local"):
+        _is_loc = bool(source_crs and source_crs.strip().lower() == "local")
+        if _is_loc:
+            try:  # local never stops on broken CRS records (they are not used)
+                _ci = crsread.read_crs(hdr)
+            except Exception:  # noqa: BLE001
+                _ci = None
+        else:
+            _ci = crsread.read_crs(hdr)
+        # with a target the tiles must ALREADY be in it: the source is not applied before the gate
+        _src = source_crs if (_is_loc or not target_crs) else None
+        if (source_crs or target_crs) and not _is_loc:
             _ci = crsread.check_geokeys_with_source(hdr, _ci)
         if _ci is not None:
             from . import plausible
             # A 1.3.0 single-file output already passed this test, or carries the CRS a person
             # gave with --source-crs, which the collection step may not receive (Galaxy
             # wrapper). Only hard reasons (the data cannot be in this CRS) drop it here.
-            if source_crs:
+            if source_crs or target_crs:
                 hard, soft = plausible.classify(_ci.exact or _ci.horizontal, hdr.mins, hdr.maxs,
                                                 ll=crsread.wgs84_points, circular=True)
             else:  # 1.3.0 behaviour, unchanged
                 hard, soft = plausible.classify(_ci.horizontal, hdr.mins, hdr.maxs)
             if hard or (soft and not _is_std130_output(hdr)):
                 _ci = None
-        _ci, _notes = crsread.resolve(_ci, source_crs, hdr.mins, hdr.maxs)
+        if source_crs and _src is None:
+            (log.warn if log is not None else print)(
+                f"{os.path.basename(file)}: the source CRS is not applied with a target CRS; the tiles are checked as written.")
+        _ci, _notes = crsread.resolve(_ci, _src, hdr.mins, hdr.maxs)
         if source_crs and _ci is not None and _base_geocentric(_ci):
             from .validate import Rejected as _Rj
             raise _Rj(f"{os.path.basename(file)}: Earth-centred tiles are not summarised directly; run the "
@@ -282,14 +294,23 @@ def run_collection(f: str, output_folder: str, approx_lon, approx_lat, res: Reso
                 except Exception:  # noqa: BLE001
                     return None
                 return full.sub_crs_list[1] if full.is_compound else None
+            def _up_m(a):
+                return (a.axis_info[0].direction or "").lower() == "up" and \
+                    abs(a.axis_info[0].unit_conversion_factor - 1.0) < 1e-9
             def _same_v(a, b):
                 if a is None or b is None:
                     return a is None and b is None
                 return a.datum is not None and b.datum is not None and a.datum.name == b.datum.name and \
-                    abs(a.axis_info[0].unit_conversion_factor - b.axis_info[0].unit_conversion_factor) < 1e-9
+                    abs(a.axis_info[0].unit_conversion_factor - b.axis_info[0].unit_conversion_factor) < 1e-9 and \
+                    (a.axis_info[0].direction or "").lower() == (b.axis_info[0].direction or "").lower()
+            bad_v = [nm for nm, c in geo_ if _v(c) is not None and not _up_m(_v(c))]
+            if bad_v:
+                gate_errors.append("Tiles whose heights are not upward metres (standardize them with --target-crs "
+                                   f"first): {', '.join(bad_v)}.")
             if tv is not None:
                 # the tool writes metric heights: compare with the target's datum in metres
-                voff = [nm for nm, c in geo_ if nm not in off and not (_v(c) is not None and _v(c).datum is not None
+                voff = [nm for nm, c in geo_ if nm not in off and nm not in bad_v and not (
+                        _v(c) is not None and _v(c).datum is not None
                         and tv.datum is not None and _v(c).datum.name == tv.datum.name)]
                 if voff:
                     gate_errors.append(f"Tiles without the target's height system {tv.name}: {', '.join(voff)}.")

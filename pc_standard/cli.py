@@ -68,7 +68,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="Deprecated. Approximate collection latitude in EPSG:4326. Use --approx-location instead.")
     p.add_argument("--source-crs", "--source_crs", dest="source_crs", type=str, required=False, default=None,
                    help="The CRS the file's coordinates ARE in, named by a person (per file): an EPSG code, a WKT "
-                        "string, or 'local'. It replaces the file's CRS label (no reprojection). 'local' keeps the "
+                        "string, or 'local'. It replaces the file's CRS label (no reprojection; degrees/feet/ECEF still go to UTM metres). 'local' keeps the "
                         "coordinates as stored and never stops. The run stops if the CRS cannot fit the coordinates.")
     p.add_argument("--target-crs", "--target_crs", dest="target_crs", type=str, required=False, default=None,
                    help="The CRS to deliver the points in (one per dataset): a projected CRS in metres (EPSG code or WKT). Files in another "

@@ -26,7 +26,7 @@ PC_STANDARD_PROJ_DATA=/path/to/proj PC_STANDARD_GEODATA=geodata python -m pc_sta
 | `--dataset-path`, `--dataset_path` | input file (single file) or folder (collection) |
 | `--output-dir`, `--output_dir` | existing output folder |
 | `--method` | `single_file` (default) or `collection` |
-| `--source-crs` | per file: the CRS the coordinates ARE in (an EPSG code `25832`/`EPSG:25832`, a WKT string, or `local`); relabels, never moves points |
+| `--source-crs` | per file: the CRS the coordinates ARE in (an EPSG code `25832`/`EPSG:25832`, a WKT string, or `local`); relabels, never reprojects (degrees/feet/ECEF still go to UTM metres as without the flag) |
 | `--target-crs` | per dataset: the CRS to deliver in (EPSG code or WKT); files in another CRS are reprojected into it |
 | `--min-density` | point density warning threshold in points/m² (default 10) |
 | `--approx-location "(lon, lat)"`, `--approx-lon/--approx-lat` | collection centroid supplied by the user (WGS 84) |
@@ -64,7 +64,7 @@ The full list of branches and messages is in [`docs/decision-tree.md`](docs/deci
    EPSG codes are identified with `min_confidence = 25`.
 3. **Check that the CRS fits the data.** The header-bounds centre and corners must lie in the CRS area of use (+2°) and on land (Natural Earth 10 m land or minor islands). Degrees and Earth-centred coordinates must have plausible ranges. A CRS that fails is not used, and the reasons are recorded.
 4. **Apply `--source-crs`, then `--target-crs`.**
-   - `--source-crs` relabels: the given CRS replaces the file's CRS label; the coordinates are not moved. It stops when the coordinates cannot be in it (wrong units, outside its area of use, at sea) or when it names another height datum than the file's.
+   - `--source-crs` relabels: the given CRS replaces the file's CRS label; the coordinates are not reprojected into another CRS (degrees, feet and Earth-centred coordinates still go to UTM metres as in step 6, feet heights to metres; X/Y keep their scale when only Z changes). It stops when the coordinates cannot be in it (wrong units, outside its area of use, at sea) or when it names another height datum than the file's.
    - `--source-crs local` never stops and never moves points: the file's CRS is dropped and a `LOCAL_CS` is written (also for numbers that look like degrees or Earth-centred). A `--target-crs` is then not applied.
    - `--target-crs` reprojects: when the CRS after relabelling differs, the points are reprojected from it, as written (a real TOWGS84 datum shift is used, a weak EPSG guess is not), into the target (`conversion.kind = reproject`, `crs.reprojected_from`, `crs.source = target_crs`). The height system stays (in metres); a target height system of the same datum in other units converts Z; ellipsoidal heights of Earth-centred or 3D geographic files stay ellipsoidal. Data outside the target's area of use (+2°, checked on the points read) stop. The target must be a projected CRS in metres (one CRS for the whole dataset); degrees, feet or Earth-centred targets stop. A file with no usable CRS and no `--source-crs` stops: it cannot be reprojected.
    - A target with a height system needs the file's own height system (or one given with `--source-crs`); a 3D projected target stops; depth axes are never relabelled as heights. A stale horizontal label keeps its height system as evidence for a relabel. With both flags the points read must fit the source's and the target's area of use.

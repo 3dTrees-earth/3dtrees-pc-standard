@@ -5,7 +5,8 @@
 ### Changed
 - `--source-crs` and the new `--target-crs` split the two jobs (Kilian, 12 Dec 2026).
   - `--source-crs` (per file) names the CRS the coordinates ARE in. It replaces the file's CRS label and
-    never moves points (the 1.3.0 meaning). `--source-crs local` never stops and never moves points; it drops
+    never reprojects between CRSs (the 1.3.0 meaning; degrees, feet and Earth-centred coordinates still go
+    to UTM metres as in 1.3.0, and feet heights to metres). `--source-crs local` never stops and never moves points; it drops
     the file's CRS and writes a `LOCAL_CS`, also for degree- or Earth-centred-looking numbers. Local tiles
     with offsets keep their layout and pass the collection gate.
   - `--target-crs` (per dataset) names the CRS to deliver in. A file in another CRS (after `--source-crs`) is

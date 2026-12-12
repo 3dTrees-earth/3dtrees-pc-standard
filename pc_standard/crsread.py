@@ -831,7 +831,8 @@ def check_given_area(src, lon, lat, what="the data"):
     import numpy as np
     lon, lat = np.asarray(lon, dtype=float), np.asarray(lat, dtype=float)
     if not (np.all(np.isfinite(lon)) and np.all(np.isfinite(lat))):
-        return
+        raise Rejected(f"The CRS {src.name} cannot place {what}: they do not map to longitudes/latitudes.")
+    _check_vertical_area(src, lon, lat, what)
     aou = None
     for c in (src.crs, _base(src.exact or src.horizontal)):
         try:
@@ -847,6 +848,28 @@ def check_given_area(src, lon, lat, what="the data"):
     if not bool(np.all(inside)):
         raise Rejected(f"The source CRS {src.name} does not fit the data: {what} (centre {lon[0]:.4f}, "
                        f"{lat[0]:.4f}) lie outside its area of use ({aou.name.split(':')[0].rstrip('.')}).")
+
+
+def _check_vertical_area(src, lon, lat, what):
+    """A height system has its own area of use (e.g. DHHN2016: Germany); a compound CRS built from a
+    horizontal CRS and a height system may have no registered area, so check the height system's."""
+    from . import plausible
+    from .validate import Rejected
+    import numpy as np
+    v = vertical_of(src)
+    if v is None:
+        return
+    try:
+        aou = v.area_of_use
+    except Exception:  # noqa: BLE001
+        aou = None
+    if aou is None:
+        return
+    m = plausible.MARGIN_DEG
+    inside = _in_lon(lon, aou.west, aou.east, m) & (lat >= aou.south - m) & (lat <= aou.north + m)
+    if not bool(np.all(inside)):
+        raise Rejected(f"The height system {v.name} does not fit the data: {what} (centre {float(lon[0]):.4f}, "
+                       f"{float(lat[0]):.4f}) lie outside its area of use ({aou.name.split(':')[0].rstrip('.')}).")
 
 
 def recheck_area(info, mins, maxs):
@@ -925,6 +948,7 @@ def check_reproject_area(file_info, src, mins, maxs):
         raise Rejected(f"The data cannot be placed with the file's CRS {label(file_info)} ({e}).") from e
     if not (np.all(np.isfinite(lon)) and np.all(np.isfinite(lat))):
         raise Rejected(f"The data cannot be placed with the file's CRS {label(file_info)}.")
+    _check_vertical_area(src, lon, lat, "the data")
     aou = None
     for c in (src.crs, _base(src.exact or src.horizontal)):
         try:

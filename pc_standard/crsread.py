@@ -40,6 +40,7 @@ class CrsInfo:
     geokeys: object = None      # CrsInfo the file's GeoKeys name, when they differ from the WKT record
     exact: object = None        # the horizontal CRS as defined (a non-zero datum shift kept, no EPSG guess)
     ellipsoidal_z: bool = False  # the definition has an ellipsoidal height axis (3D geographic/projected, ECEF)
+    z_axis: object = None       # (unit factor, direction) of that third axis, when there is one
 
     @property
     def name(self) -> str:
@@ -322,7 +323,10 @@ def _finish(source, crs, repairs, raw, centre=None) -> CrsInfo:
             pass
     if exact is not None and not exact.is_bound and _equivalent(exact, horizontal):
         exact = horizontal
-    return CrsInfo(source, crs, horizontal, epsg, repairs, raw, exact=exact, ellipsoidal_z=ell)
+    zax = None
+    if not _o.is_compound and len(_o.axis_info) > 2:
+        zax = (_o.axis_info[2].unit_conversion_factor, (_o.axis_info[2].direction or "").lower())
+    return CrsInfo(source, crs, horizontal, epsg, repairs, raw, exact=exact, ellipsoidal_z=ell, z_axis=zax)
 
 
 def _vertical_code(gk) -> int | None:
@@ -372,12 +376,11 @@ def _note_geokey_conflict(hdr, info: "CrsInfo") -> None:
         parts.append(f"the height EPSG:{keys_v} where the WKT has EPSG:{wkt_v}")
     elif keys_v is not None and wkt_v is None and not info.crs.is_compound:
         parts.append(f"the height EPSG:{keys_v} where the WKT names no height system")
-    alt = None
-    if keys_h is not None:
-        try:
-            alt = _finish("file_geokeys", _with_vertical(_pyproj().CRS.from_epsg(keys_h), gk, []), [], f"EPSG:{keys_h}")
-        except Exception:  # noqa: BLE001
-            alt = None
+    try:
+        centre = ((hdr.mins[0] + hdr.maxs[0]) / 2, (hdr.mins[1] + hdr.maxs[1]) / 2)
+        alt = _geokeys_info(gk, [], centre)  # the full GeoKeys reader (EPSG, user-defined, citation)
+    except Exception:  # noqa: BLE001
+        alt = None
     if alt is not None and (not same_crs(alt, info) or _vcode(vertical_of(alt)) != _vcode(vertical_of(info))):
         info.geokeys = alt
     if parts:
@@ -406,6 +409,12 @@ def read_crs(hdr) -> CrsInfo | None:
     repairs = []
     if hdr.wkt_bit:
         repairs.append("The WKT bit is set but the WKT record is empty or missing; used the GeoKeys.")
+    return _geokeys_info(gk, repairs, centre)
+
+
+def _geokeys_info(gk, repairs, centre):
+    """The CRS the GeoKeys name: EPSG code, else a user-defined projection, else the citation."""
+    pyproj = _pyproj()
     # 2) GeoKeys EPSG
     pcs = gk.value(3072)
     model = gk.value(1024)
@@ -504,15 +513,24 @@ def resolve(file_info, source_value, mins, maxs):
             raise Rejected(f"The source CRS {src.name} has no map coordinates (it is "
                            f"{'a height system only' if src.crs.is_vertical else 'an engineering or local CRS'}); "
                            "give a projected, geographic or Earth-centred CRS, or 'local'.")
+    if src is not None:
+        src = check_supported(src, "given CRS")
+    relabel = False
     if src is not None and file_info is not None and _given_is_geokeys(file_info, src):
         # The file names this CRS too (GeoKeys against the WKT, upload form's "which one are the
         # points in?"): the person chose which of the file's records is right, so it labels the points.
         notes.append(f"The given CRS {label_full(src)} is the one the file's GeoKeys name; used it instead of the "
                      f"WKT record's {label_full(file_info)} (no reprojection).")
-        file_info = file_info.geokeys
+        relabel = True
+        if vertical_of(src) is not None:
+            file_info = file_info.geokeys  # an explicit height choice too
     if src is not None and file_info is not None:
+        if not relabel:
+            check_supported(file_info, "file's CRS")  # also when it equals the given one (units, height axis)
         _check_heights(file_info, src)
-    if src is not None and file_info is not None and (not same_crs(src, file_info) or _height_units_differ(file_info, src)):
+    if src is not None and file_info is not None and not relabel and \
+            (not same_crs(src, file_info) or _height_units_differ(file_info, src)):
+        check_supported(file_info, "file's CRS")
         # Kilian, 11 Dec 2026: a usable file CRS that differs from the given one is reprojected into
         # the given CRS (the file says where the points are, the person says where they should be).
         return _reproject(file_info, src, mins, maxs)
@@ -532,9 +550,13 @@ def resolve(file_info, source_value, mins, maxs):
             if file_info.crs.is_compound else None
         if vertical is not None:
             pyproj = _pyproj()
+            keep = src.exact if (src.exact is not None and src.exact.is_bound) else None
             compound = pyproj.crs.CompoundCRS(name=f"{src.crs.name} + {vertical.name}",
-                                              components=[src.crs, vertical])
+                                              components=[keep if keep is not None else src.crs, vertical])
             src = _finish("source_crs", compound, [], f"{src.raw} + {vertical.name}")
+            if keep is not None:
+                src.horizontal = src.exact = keep
+                src.repairs = [r for r in src.repairs if not r.startswith("Dropped the datum shift")]
             notes.append(f"Kept the file's height system {vertical.name} with the source CRS.")
     if src is not None:
         try:
@@ -662,6 +684,9 @@ def _given_is_geokeys(file_info, src) -> bool:
     gv = vertical_of(src)
     if gv is not None and _vcode(gv) != _vcode(vertical_of(alt)):
         return False
+    if gv is None:
+        # only a horizontal choice: it is a choice between the records only when they differ there
+        return not same_crs(src, file_info)
     return not same_crs(src, file_info) or _vcode(gv) != _vcode(vertical_of(file_info))
 
 
@@ -812,3 +837,62 @@ def _reproject(file_info, src, mins, maxs):
             f"reprojected to {label_full(src)}{metric_note}")
     return dataclasses.replace(file_info, repairs=list(file_info.repairs), reproject_to=src), [note]
 
+
+def _unit_ok(axis, kinds) -> bool:
+    name = (axis.unit_name or "").lower()
+    if "metre" in kinds and (abs(axis.unit_conversion_factor - 1.0) < 1e-12 or name in ("metre", "meter")):
+        return True
+    if "foot" in kinds and ("foot" in name or "feet" in name):
+        return True
+    if "degree" in kinds and "degree" in name:
+        return True
+    return False
+
+
+def check_supported(info, role):
+    """A CRS the tool reprojects into/from or labels with --source-crs must be an EPSG CRS (the
+    definition matches the EPSG database, a WKT may be given) in metres, feet or degrees, or
+    Earth-centred, with an upward height axis. Anything else stops with the reason, instead of a
+    guess (12 Dec 2026, Codex review 3). Returns ``info`` with a matching EPSG compound definition,
+    so its area of use is known."""
+    from .validate import Rejected
+    pyproj = _pyproj()
+
+    def stop(why):
+        raise Rejected(f"The {role} {info.name} is not supported for --source-crs: {why}. Give the EPSG code of a "
+                       "metric, feet, degree or Earth-centred CRS (optionally + an EPSG height system).")
+    h = info.exact or info.horizontal
+    hb = _base(h)
+    if h.is_bound and (hb.is_geocentric or len(hb.axis_info) > 2):
+        stop("an Earth-centred or 3D definition with a datum shift (TOWGS84)")
+    code = hb.to_epsg(min_confidence=70)
+    if code is None or not _equivalent(pyproj.CRS.from_epsg(code), hb):
+        stop("its definition matches no CRS of the EPSG database")
+    if hb.is_projected and not _unit_ok(hb.axis_info[0], ("metre", "foot")):
+        stop(f"its unit is {hb.axis_info[0].unit_name}")
+    if hb.is_geographic and not _unit_ok(hb.axis_info[0], ("degree",)):
+        stop(f"its angles are in {hb.axis_info[0].unit_name}")
+    if info.z_axis is not None and not hb.is_geocentric:
+        zf, zd = info.z_axis
+        if zd and zd != "up":
+            stop(f"its height axis points {zd}")
+        if hb.is_projected and abs(zf - hb.axis_info[0].unit_conversion_factor) > 1e-12:
+            stop("its height axis has another unit than its map coordinates")
+    v = vertical_of(info)
+    if v is not None:
+        vcode = v.to_epsg(min_confidence=70)
+        if vcode is None or not _equivalent(pyproj.CRS.from_epsg(vcode), v):
+            stop(f"its height system {v.name} matches no EPSG height system")
+        ax = v.axis_info[0]
+        if (ax.direction or "").lower() != "up":
+            stop(f"its height system {v.name} is a depth (axis {ax.direction})")
+        if not _unit_ok(ax, ("metre", "foot")):
+            stop(f"its height unit is {ax.unit_name}")
+        if not h.is_bound:
+            try:
+                ccode = info.crs.to_epsg(min_confidence=70)
+                if ccode and _equivalent(pyproj.CRS.from_epsg(ccode), _base(info.crs)):
+                    info.crs = pyproj.CRS.from_epsg(ccode)  # the EPSG compound, with its area of use
+            except Exception:  # noqa: BLE001
+                pass
+    return info

@@ -11,6 +11,10 @@
   CRSs come out in the same CRS and pass the collection gate; the collection step itself does not reproject.
   Data outside the given CRS's area of use (checked on the points read) stop; a height-only or engineering
   `--source-crs` stops. The source CRS decision runs before existing outputs are touched.
+- `--source-crs` accepts CRSs of the EPSG database only (an EPSG code or an equivalent WKT) in metres, feet or
+  degrees, or Earth-centred, with an EPSG height system (upward axis); custom projections, km, grads, depth axes
+  and another height datum than the file's stop with the reason (Kilian, 12 Dec 2026). Earlier outputs stay
+  until the new LAZ, hull and metadata are complete.
 
 ### Fixed
 - Converted input (Earth-centred, degrees, feet): the WGS 84 hull and the point density now come from the

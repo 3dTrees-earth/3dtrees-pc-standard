@@ -11,6 +11,10 @@ import pytest
 from conftest import make_las, run_tool
 
 
+DHDN_BOUND = pyproj.CRS(31467).to_wkt("WKT1_GDAL").replace(
+    'AUTHORITY["EPSG","6314"]]', 'TOWGS84[598.1,73.7,418.2,0.202,0.045,-2.455,6.7],AUTHORITY["EPSG","6314"]]', 1)
+
+
 def meta(out, name="a"):
     return json.load(open(os.path.join(out, f"{name}.json")))
 
@@ -30,33 +34,30 @@ def expect_points(src_path, src_crs, dst_crs, out_path, atol=0.002):
 
 
 def test_p1_1_nonzero_towgs84_is_applied(tmp_path):
+    # an EPSG CRS with its datum shift (DHDN Gauss-Krueger + TOWGS84, as LAStools writes it)
     p = make_las(tmp_path / "a.las", epsg=25832)
-    w = pyproj.CRS("+proj=utm +zone=32 +ellps=GRS80 +towgs84=100,200,300 +units=m +type=crs").to_wkt("WKT1_GDAL")
     out = tmp_path / "o"
-    assert run_tool(p, out, "--source-crs", w) == 0
+    assert run_tool(p, out, "--source-crs", DHDN_BOUND) == 0
     assert meta(out)["conversion"]["kind"] == "reproject"
-    expect_points(p, pyproj.CRS.from_epsg(25832), pyproj.CRS.from_wkt(w), out / "a.laz")
+    expect_points(p, pyproj.CRS.from_epsg(25832), pyproj.CRS.from_wkt(DHDN_BOUND), out / "a.laz")
 
 
-def test_p1_2_custom_definition_is_not_replaced_by_an_epsg_guess(tmp_path):
+def test_p1_2_custom_definition_stops_instead_of_an_epsg_guess(tmp_path, capsys):
+    # option C (Kilian, 12 Dec 2026): only EPSG-defined CRSs; a custom projection stops cleanly
     p = make_las(tmp_path / "a.las", epsg=25832)
     w = pyproj.CRS("+proj=tmerc +lat_0=0 +lon_0=9.123 +k=0.9996 +x_0=500000 +y_0=0 +datum=WGS84 +units=m "
                    "+type=crs").to_wkt("WKT1_GDAL")
     out = tmp_path / "o"
-    assert run_tool(p, out, "--source-crs", w) == 0
-    expect_points(p, pyproj.CRS.from_epsg(25832), pyproj.CRS.from_wkt(w), out / "a.laz")
-    x = xyz(out / "a.laz")[0]
-    assert abs(float(np.min(x)) - 403826) < 30  # not 413000 (EPSG:32632 at confidence 25)
+    assert run_tool(p, out, "--source-crs", w) == 1
+    assert "matches no CRS of the EPSG database" in capsys.readouterr().err
+    assert os.listdir(out) == []
 
 
-def test_p1_2_custom_definition_labels_as_defined(tmp_path):
+def test_p1_2_custom_definition_does_not_label(tmp_path):
     p = make_las(tmp_path / "a.las", epsg=None)
     w = pyproj.CRS("+proj=tmerc +lat_0=0 +lon_0=9.123 +k=0.9996 +x_0=500000 +y_0=0 +datum=WGS84 +units=m "
                    "+type=crs").to_wkt("WKT1_GDAL")
-    out = tmp_path / "o"
-    assert run_tool(p, out, "--source-crs", w) == 0
-    crs = xyz(out / "a.laz")[3]
-    assert crs.to_epsg(min_confidence=90) is None and "9.123" in crs.to_wkt()
+    assert run_tool(p, tmp_path / "o", "--source-crs", w) == 1
 
 
 def test_p1_3a_file_height_system_kept_with_a_geographic_source_crs(tmp_path):
@@ -150,21 +151,18 @@ def test_p1_7b_stale_header_bounds_do_not_pass_the_area_check(tmp_path, capsys):
     assert "outside the area of use" in capsys.readouterr().err
 
 
-def test_p1_8_non_wgs84_degrees_pick_the_right_zone(tmp_path):
+def test_p1_8_grads_file_stops_before_reprojection(tmp_path, capsys):
     w = pyproj.CRS.from_epsg(4807).to_wkt("WKT1_GDAL")  # NTF (Paris), grads
     p = make_las(tmp_path / "a.las", pf=6, version="1.4", wkt=w, x0=5.0, y0=49.0, z0=300, extent=0.001,
                  scale=(1e-7, 1e-7, 0.001), offset=(0, 0, 0))
-    out = tmp_path / "o"
-    assert run_tool(p, out, "--source-crs", "4326") == 0
-    assert meta(out)["crs"]["epsg"] == 32632
+    assert run_tool(p, tmp_path / "o", "--source-crs", "4326") == 1
+    assert "angles are in grad" in capsys.readouterr().err
 
 
-def test_p2_target_without_epsg_on_las12(tmp_path):
+def test_p2_target_without_epsg_stops(tmp_path):
     p = make_las(tmp_path / "a.las", epsg=25832)  # LAS 1.2
     w = pyproj.CRS("+proj=aeqd +lat_0=48.2 +lon_0=7.8 +datum=WGS84 +units=m +type=crs").to_wkt("WKT1_GDAL")
-    out = tmp_path / "o"
-    assert run_tool(p, out, "--source-crs", w) == 0
-    assert "EPSG:None" not in json.dumps(meta(out))
+    assert run_tool(p, tmp_path / "o", "--source-crs", w) == 1
 
 
 def test_p2_antimeridian_margin(tmp_path):

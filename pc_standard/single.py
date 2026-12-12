@@ -86,45 +86,67 @@ def run_single(f: str, output_folder: str, min_density: int, log: RLogger,
     metadata_tmp_path = metadata_path + ".tmp"
     log.info(f"Logging to {log_path}")
     # Earlier outputs are set aside, not deleted: a run that stops puts them back (a rejected
-    # retry never destroys a good result); a finished run removes them.
+    # retry never destroys a good result); a finished run removes them. The new LAZ replaces the
+    # old one only at the very end, together with the metadata (see _run_single_body).
+    import tempfile
+    from .validate import Rejected as _Rejected
+    final_laz = os.path.join(output_folder, fname + ".laz")
     hulls = [os.path.join(output_folder, fname + "_convex_hull_wgs84.GeoJSON"),
              os.path.join(output_folder, fname + "_convex_hull_local.GeoJSON")]
-    aside = os.path.join(output_folder, f".{fname}.previous.{os.getpid()}")
+    ours = [log_path, metadata_path, metadata_tmp_path] + hulls
+    for p_ in ours + [final_laz]:
+        if os.path.isdir(p_) and not os.path.islink(p_):
+            raise _Rejected(f"The output path {p_} is a folder; remove or rename it first.")
+    aside = None
     kept = []
+    laz_existed = os.path.lexists(final_laz)
 
-    def _set_aside(path):
-        os.makedirs(aside, exist_ok=True)
-        os.replace(path, os.path.join(aside, os.path.basename(path)))
-        kept.append(path)
-    if os.path.exists(log_path):
-        _set_aside(log_path)
-        log.warn(f"Log {log_path} already existed and has been removed.")
-    if os.path.exists(metadata_path):
-        _set_aside(metadata_path)
-        log.warn(f"Metadata {metadata_path} already existed and has been removed.")
-    if os.path.exists(metadata_tmp_path):
-        _set_aside(metadata_tmp_path)
-        log.warn(f"Temporary metadata {metadata_tmp_path} already existed and has been removed.")
-    for h_ in hulls:
-        if os.path.exists(h_):
-            _set_aside(h_)
+    def _restore():
+        for p_ in kept:
+            src_ = os.path.join(aside, os.path.basename(p_))
+            if os.path.lexists(src_):
+                if os.path.lexists(p_):
+                    os.remove(p_)
+                os.replace(src_, p_)
+        if aside is not None:
+            shutil.rmtree(aside, ignore_errors=True)
+    try:
+        for p_, msg in ((log_path, f"Log {log_path} already existed and has been removed."),
+                        (metadata_path, f"Metadata {metadata_path} already existed and has been removed."),
+                        (metadata_tmp_path, f"Temporary metadata {metadata_tmp_path} already existed and has been removed."),
+                        (hulls[0], None), (hulls[1], None)):
+            if os.path.lexists(p_):
+                if aside is None:
+                    aside = tempfile.mkdtemp(prefix=f".{fname}.previous.", dir=output_folder)
+                os.replace(p_, os.path.join(aside, os.path.basename(p_)))
+                kept.append(p_)
+                if msg:
+                    log.warn(msg)
+        if os.path.lexists(final_laz) and not os.path.islink(final_laz):
+            # a hard link keeps the previous LAZ restorable after the final replace
+            if aside is None:
+                aside = tempfile.mkdtemp(prefix=f".{fname}.previous.", dir=output_folder)
+            try:
+                os.link(final_laz, os.path.join(aside, os.path.basename(final_laz)))
+                kept.append(final_laz)
+            except OSError:
+                pass
+    except BaseException:
+        _restore()
+        raise
     log.to_file(log_path)
     try:
         _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_tmp_path, min_density,
                          log, res, source_crs, timer)
     except BaseException:
-        import glob as _glob
         log.to_file(None)
-        for p in [log_path, metadata_tmp_path, metadata_path] + hulls \
-                + _glob.glob(os.path.join(output_folder, f".{fname}.laz.*.tmp")):
-            if os.path.exists(p):
-                os.remove(p)
-        for p in kept:
-            os.replace(os.path.join(aside, os.path.basename(p)), p)
-        if os.path.isdir(aside):
-            shutil.rmtree(aside, ignore_errors=True)
+        for p_ in ours + [os.path.join(output_folder, f".{fname}.laz.{os.getpid()}.tmp")] \
+                + ([final_laz] if not laz_existed else []):
+            if os.path.lexists(p_):
+                os.remove(p_)
+        _restore()
         raise
-    if os.path.isdir(aside):
+    if aside is not None:
         shutil.rmtree(aside, ignore_errors=True)
 
 
@@ -490,7 +512,7 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
             if os.path.exists(p_):
                 os.remove(p_)
         raise
-    os.replace(out_path, final_path)  # verified: put the file under its final name
+    # verified; it is put under its final name at the very end, with the metadata
     out_names = [nm for nm, _ in column_layout(out_hdr)]
     post_stats = stats_post.to_rlist()
     timer.start("hull GeoJSON and metadata")
@@ -562,6 +584,7 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
                        ("repairs", RVec("chr", repairs_all, asis=True)), ("conversion", conv_block)])
     with open(metadata_tmp_path, "w", encoding="utf-8") as fh:
         fh.write(dumps_pretty(doc) + "\n")
+    os.replace(out_path, final_path)  # verified: put the file under its final name
     os.replace(metadata_tmp_path, metadata_path)
 
 

@@ -540,6 +540,7 @@ def resolve(file_info, source_value, mins, maxs):
         if vertical_of(src) is not None:
             file_info = file_info.geokeys  # an explicit height choice too
         elif vertical_of(file_info) is None and vertical_of(file_info.geokeys) is not None:
+            _check_vertical(vertical_of(file_info.geokeys), "file's CRS", file_info.geokeys.name)
             file_info = file_info.geokeys  # only the GeoKeys say what Z is
         elif vertical_of(file_info) is not None:
             _check_vertical(vertical_of(file_info), "file's CRS", file_info.name)
@@ -971,6 +972,11 @@ def _meter_repair_mismatch(info):
         return "its WKT with the \"Meter\" angle unit names no EPSG code"
     g = _base(given.sub_crs_list[0] if given.is_compound else given)
     c = _base(claimed.sub_crs_list[0] if claimed.is_compound else claimed)
+    if given.is_compound and len(given.sub_crs_list) > 1:
+        v = given.sub_crs_list[1]  # RIEGL writes ellipsoidal heights as a VERT_CS: up, in metres
+        ax = v.axis_info[0] if v.axis_info else None
+        if ax is None or (ax.direction or "").lower() != "up" or abs(ax.unit_conversion_factor - 1.0) > 1e-12:
+            return f"its WKT (with the \"Meter\" angle unit) has a height axis that is not up in metres"
     if _equivalent(g, c) or _same_definition(g, c):
         return None
     return f"its WKT (with the \"Meter\" angle unit) is not the same CRS as EPSG:{info.epsg}, the code it claims"
@@ -988,8 +994,15 @@ def _same_definition(g, c) -> bool:
         gpm, cpm = g.prime_meridian, c.prime_meridian
         if abs(gpm.longitude * gpm.unit_conversion_factor - cpm.longitude * cpm.unit_conversion_factor) > 1e-12:
             return False
-        if abs(g.axis_info[0].unit_conversion_factor - c.axis_info[0].unit_conversion_factor) > 1e-12:
-            return False
+        if len(g.axis_info) > 2:
+            # COMPD_CS with an ellipsoidal VERT_CS (RIEGL) is read as a 3D CRS: the height axis must be up, metres
+            z = g.axis_info[2]
+            if (z.direction or "").lower() != "up" or abs(z.unit_conversion_factor - 1.0) > 1e-12:
+                return False
+        for ga, ca in zip(g.axis_info[:2], c.axis_info[:2]):
+            if (ga.direction or "").lower() != (ca.direction or "").lower() or \
+                    abs(ga.unit_conversion_factor - ca.unit_conversion_factor) > 1e-12:
+                return False
         if g.is_projected:
             go, co = g.coordinate_operation, c.coordinate_operation
             if go is None or co is None or (go.method_code or go.method_name) != (co.method_code or co.method_name):
@@ -1025,14 +1038,42 @@ def check_geokeys_with_source(hdr, info, role="file's CRS"):
         if v not in (None, 0) and int(v) not in ok:
             stop(f"{what} with code {int(v)}")
     vk = gk.value(4096)
+    vcrs = None
     if vk not in (None, 0):
         vk = int(vk)
         if vk == 32767:
             stop("a user-defined height system")
         try:
-            _pyproj().CRS.from_epsg(vk)
+            vcrs = _pyproj().CRS.from_epsg(vk)
         except Exception:  # noqa: BLE001
             stop(f"the unknown height system code {vk}")
+        if not vcrs.is_vertical:
+            stop(f"the height system code {vk}, which is not a height system")
+        _check_vertical(vcrs, role, f"EPSG:{vk}")
+    hunit = gk.value(4099)
+    if hunit not in (None, 0):
+        f_ = {9001: 1.0, 9002: 0.3048, 9003: 0.3048006096012192}[int(hunit)]
+        if vcrs is not None and abs(vcrs.axis_info[0].unit_conversion_factor - f_) > 1e-9:
+            stop(f"height unit code {int(hunit)} for EPSG:{vk}, whose unit is {vcrs.axis_info[0].unit_name}")
+        if vcrs is None:
+            stop(f"a height unit (code {int(hunit)}) without a height system")
+    lunit = gk.value(3076) or gk.value(2052)
+    if lunit not in (None, 0) and info is not None:
+        f_ = {9001: 1.0, 9002: 0.3048, 9003: 0.3048006096012192}[int(lunit)]
+        h_ = _base(info.exact or info.horizontal)
+        if h_.is_projected and abs(h_.axis_info[0].unit_conversion_factor - f_) > 1e-9:
+            stop(f"linear unit code {int(lunit)} for a CRS in {h_.axis_info[0].unit_name}")
+    if info is not None and info.source == "file_wkt" and vertical_of(info) is None and vcrs is not None \
+            and not info.ellipsoidal_z:
+        # the WKT names no height system, the GeoKeys do: the file says what Z is
+        try:
+            centre = ((hdr.mins[0] + hdr.maxs[0]) / 2, (hdr.mins[1] + hdr.maxs[1]) / 2)
+            comp = _pyproj().crs.CompoundCRS(name=f"{info.crs.name} + {vcrs.name}", components=[info.crs, vcrs])
+            keep_geokeys = info.geokeys
+            info = _finish(info.source, comp, list(info.repairs), info.raw, centre=centre)
+            info.geokeys = keep_geokeys
+        except Exception:  # noqa: BLE001
+            stop("a height system that cannot be combined with the WKT's CRS")
     if info is not None and info.source == "file_citation":
         centre = ((hdr.mins[0] + hdr.maxs[0]) / 2, (hdr.mins[1] + hdr.maxs[1]) / 2)
         again = _geokeys_info(gk, list(info.repairs), centre, explicit=True)

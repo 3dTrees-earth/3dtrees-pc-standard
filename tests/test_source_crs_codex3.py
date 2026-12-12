@@ -303,3 +303,51 @@ def test_restore_keeps_the_backup_when_a_copy_cannot_go_back(tmp_path, monkeypat
     monkeypatch.undo()
     kept = [q for q in out.iterdir() if q.name.startswith(".a.previous.")]
     assert kept and open(kept[0] / "a.json", "rb").read() == old_json  # not deleted
+
+
+def _wkt_keys(tmp_path, name, wkt, keys, **kw):
+    vlr = laspy.VLR("LASF_Projection", 34735, "", geokeys((1024, 0, 1, 1), *keys))
+    return make_las(tmp_path / name, pf=6, version="1.4", wkt=wkt, vlrs=(vlr,), x0=486300, y0=4422200, z0=100,
+                    extent=50, **kw)
+
+
+def test_geokeys_height_next_to_a_wkt_without_height(tmp_path):
+    w = pyproj.CRS(26918).to_wkt("WKT1_GDAL")
+    p = _wkt_keys(tmp_path, "a.las", w, [(3072, 0, 1, 26918), (4096, 0, 1, 6360)])
+    out = tmp_path / "o"
+    assert run_tool(p, out, "--source-crs", "32618") == 0
+    a, (x, y, z, crs) = laspy.read(p), pts(out / "a.laz")
+    assert crs.is_compound and "NAVD88" in crs.sub_crs_list[1].name
+    np.testing.assert_allclose(z, np.asarray(a.z) * 0.3048006096, rtol=0, atol=0.002)
+
+
+def test_geokeys_depth_taken_on_relabel_stops(tmp_path):
+    w = pyproj.CRS(32618).to_wkt("WKT1_GDAL")
+    p = _wkt_keys(tmp_path, "a.las", w, [(3072, 0, 1, 26918), (4096, 0, 1, 6358)])
+    assert run_tool(p, tmp_path / "o", "--source-crs", "26918") == 1
+
+
+def test_geokeys_unit_codes_must_match(tmp_path):
+    w = pyproj.CRS(26918).to_wkt("WKT1_GDAL")
+    for i, keys in enumerate(([(3072, 0, 1, 26918), (4099, 0, 1, 9003)],
+                              [(3072, 0, 1, 26918), (4096, 0, 1, 5703), (4099, 0, 1, 9003)],
+                              [(3072, 0, 1, 26918), (4096, 0, 1, 6360), (4099, 0, 1, 9001)],
+                              [(3072, 0, 1, 26918), (4096, 0, 1, 4326)],
+                              [(3072, 0, 1, 26918), (3076, 0, 1, 9003)])):
+        p = _wkt_keys(tmp_path, f"a{i}.las", w, keys)
+        assert run_tool(p, tmp_path / f"o{i}", "--source-crs", "32618") == 1, keys
+
+
+def test_geokeys_checks_also_in_collection_with_a_source_crs(tmp_path):
+    d = tmp_path / "tiles"
+    d.mkdir()
+    make_las(d / "a.las", epsg=None, vlrs=_ud_keys_units(linear=9036), x0=486300, y0=4422200)
+    assert run_tool(d, tmp_path / "c", "--source-crs", "26918", method="collection") == 1
+
+
+def test_riegl_meter_variants_with_other_axes_stop(tmp_path):
+    variants = [RIEGL_543.replace('AXIS["Easting",EAST]', 'AXIS["Easting",WEST]'),
+                RIEGL_543.replace('AXIS["Height",UP]', 'AXIS["Height",DOWN]')]
+    for i, w in enumerate(variants):
+        p = make_las(tmp_path / f"a{i}.las", pf=6, version="1.4", wkt=w, x0=263000, y0=4424700, z0=310)
+        assert run_tool(p, tmp_path / f"o{i}", "--source-crs", "32630") == 1, i

@@ -169,6 +169,8 @@ def run_collection(f: str, output_folder: str, approx_lon, approx_lat, res: Reso
         layout = column_layout(hdr)
         from . import crsread
         _ci = crsread.read_crs(hdr)
+        if source_crs and source_crs.strip().lower() != "local":
+            _ci = crsread.check_geokeys_with_source(hdr, _ci)
         if _ci is not None:
             from . import plausible
             # A 1.3.0 single-file output already passed this test, or carries the CRS a person

@@ -178,6 +178,13 @@ def run_collection(f: str, output_folder: str, approx_lon, approx_lat, res: Reso
             if hard or (soft and not _is_std130_output(hdr)):
                 _ci = None
         _ci, _notes = crsread.resolve(_ci, source_crs, hdr.mins, hdr.maxs)
+        if _ci is not None and _ci.reproject_to is not None:
+            # The collection step summarises files as they are; it does not reproject (the
+            # single-file step does). The tile keeps its own CRS, so the gate sees it.
+            _notes = [f"Its CRS {crsread.label_full(_ci)} differs from the given CRS "
+                      f"{crsread.label_full(_ci.reproject_to)}; the collection step does not reproject: "
+                      "run the single-file step with --source-crs first."]
+            _ci = crsread.dataclasses_replace(_ci, reproject_to=None)
         for n_ in _notes:  # log only (3DT-3544)
             (log.warn if log is not None else print)(f"{os.path.basename(file)}: {n_}")
         if _ci is not None:

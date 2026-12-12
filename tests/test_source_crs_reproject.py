@@ -35,8 +35,10 @@ def test_25832_file_given_32632_is_reprojected(tmp_path):
     x, y, z, crs = pts(out / "a.laz")
     assert crs.to_epsg() == 32632
     a = laspy.read(p)
-    # ETRS89 and WGS 84 are the same frame in PROJ without a grid: positions agree to the millimetre
-    assert np.allclose(np.sort(x), np.sort(np.asarray(a.x)), atol=0.002)
+    ex, ey = pyproj.Transformer.from_crs(25832, 32632, always_xy=True).transform(np.asarray(a.x), np.asarray(a.y))
+    np.testing.assert_allclose(x, ex, rtol=0, atol=0.002)  # point by point, order kept
+    np.testing.assert_allclose(y, ey, rtol=0, atol=0.002)
+    np.testing.assert_allclose(z, np.asarray(a.z), rtol=0, atol=0.002)
 
 
 def test_zone_33_tile_given_zone_32_lands_in_zone_32(tmp_path):
@@ -50,7 +52,10 @@ def test_zone_33_tile_given_zone_32_lands_in_zone_32(tmp_path):
     assert crs.to_epsg() == 32632
     assert abs(np.min(x) - e32) < 60 and abs(np.min(y) - n32) < 60
     a = laspy.read(p)
-    assert np.allclose(np.sort(z), np.sort(np.asarray(a.z)), atol=0.002)  # heights untouched
+    ex, ey = pyproj.Transformer.from_crs(32633, 32632, always_xy=True).transform(np.asarray(a.x), np.asarray(a.y))
+    np.testing.assert_allclose(x, ex, rtol=0, atol=0.002)
+    np.testing.assert_allclose(y, ey, rtol=0, atol=0.002)
+    np.testing.assert_allclose(z, np.asarray(a.z), rtol=0, atol=0.002)  # heights untouched
 
 
 def test_degree_file_given_25832_stays_25832(tmp_path):
@@ -60,8 +65,10 @@ def test_degree_file_given_25832_stays_25832(tmp_path):
     assert run_tool(p, out, "--source-crs", "25832") == 0
     x, y, z, crs = pts(out / "a.laz")
     assert crs.to_epsg() == 25832  # not the automatic WGS 84 UTM zone 32632
-    e, n = pyproj.Transformer.from_crs(4326, 25832, always_xy=True).transform(7.8505, 47.9905)
-    assert abs(np.mean(x) - e) < 20 and abs(np.mean(y) - n) < 20
+    a = laspy.read(p)
+    ex, ey = pyproj.Transformer.from_crs(4326, 25832, always_xy=True).transform(np.asarray(a.x), np.asarray(a.y))
+    np.testing.assert_allclose(x, ex, rtol=0, atol=0.002)
+    np.testing.assert_allclose(y, ey, rtol=0, atol=0.002)
 
 
 def test_no_file_crs_given_25832_labels(tmp_path):
@@ -109,3 +116,27 @@ def test_given_geographic_crs_ends_in_utm(tmp_path):
     out = tmp_path / "o"
     assert run_tool(p, out, "--source-crs", "4326") == 0
     assert meta(out)["crs"]["epsg"] == 32632
+
+
+def test_conflict_answer_names_the_geokeys_crs_relabels(tmp_path):
+    # upload form (PR #1463): "names two coordinate systems - which one are the points in?"; the
+    # answer is the GeoKeys CRS, which the file names itself: label, do not reproject from the WKT
+    from crs_cases import build
+    for case, given, want in (("H2", "25833", 25833), ("I3", "32633", 32633)):
+        p = build(case, tmp_path / f"{case}.las", n=500)
+        out = tmp_path / case
+        assert run_tool(p, out, "--source-crs", given) == 0
+        d = json.load(open(os.path.join(out, f"{case}.json")))
+        assert d["crs"]["epsg"] == want and not d["conversion"] and "reprojected_from" not in d["crs"]
+        a, b = laspy.read(str(p)), laspy.read(str(out / f"{case}.laz"))
+        assert np.array_equal(np.asarray(a.x), np.asarray(b.x))
+        assert "is the one the file's GeoKeys name" in open(os.path.join(out, f"{case}.log.jsonl")).read()
+
+
+def test_conflict_answer_names_the_wkt_crs_changes_nothing(tmp_path):
+    from crs_cases import build
+    p = build("H2", tmp_path / "H2.las", n=500)
+    out = tmp_path / "o"
+    assert run_tool(p, out, "--source-crs", "25832") == 0
+    d = json.load(open(os.path.join(out, "H2.json")))
+    assert d["crs"]["epsg"] == 25832 and not d["conversion"]

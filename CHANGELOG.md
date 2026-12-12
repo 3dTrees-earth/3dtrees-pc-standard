@@ -4,8 +4,13 @@
 
 ### Changed
 - `--source-crs` that differs from a usable file CRS now reprojects the points from the file CRS into the given
-  CRS instead of relabelling them (Kilian, 11 Dec 2026). A multi-file dataset whose tiles carry different CRSs
-  passes the collection gate when one CRS is given for all tiles. Data outside the given CRS's area of use stop.
+  CRS instead of relabelling them (Kilian, 11 Dec 2026). The file's own definition is used as written (a real
+  TOWGS84 datum shift kept, no low-confidence EPSG guess), its height system stays (in metres). A given CRS
+  that the file names itself (GeoKeys against the WKT, the upload form's conflict question) only labels the
+  points. When the single-file step runs with one `--source-crs` for every tile, tiles that carried different
+  CRSs come out in the same CRS and pass the collection gate; the collection step itself does not reproject.
+  Data outside the given CRS's area of use (checked on the points read) stop; a height-only or engineering
+  `--source-crs` stops. The source CRS decision runs before existing outputs are touched.
 
 ### Fixed
 - Converted input (Earth-centred, degrees, feet): the WGS 84 hull and the point density now come from the

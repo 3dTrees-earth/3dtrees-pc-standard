@@ -179,33 +179,45 @@ def plan(crs, mins, maxs, vertical=None) -> Conversion | None:
 
 
 def plan_reproject(file_info, given, mins, maxs) -> Conversion:
-    """Reproject from the file's CRS into a given --source-crs that differs from it. A geographic or
-    Earth-centred given CRS ends in its UTM zone (as for every converted input); a projected one
-    is the target itself. A height system the file names is kept (in metres)."""
+    """Reproject from the file's CRS into a given --source-crs that differs from it. A geographic,
+    Earth-centred or feet given CRS ends in its UTM zone (metric output, as for every converted
+    input); a projected metric one is the target itself.
+
+    Heights: a height system the file names stays (in metres; a given one of the same datum in other
+    units only changes the unit). Without one, Z of an Earth-centred or 3D geographic file is
+    ellipsoidal (a given height system is not applied, no datum transformation is done); otherwise a
+    given height system labels Z, read in its unit."""
     pyproj = geo._pyproj()
-    from . import plausible
-    src_h, tgt_h = file_info.horizontal, given.horizontal
-    lon, lat = plausible._ll_points(src_h, mins, maxs)
+    from . import crsread
+    from .validate import Rejected
+    src_h = file_info.exact or file_info.horizontal
+    tgt_h = given.exact or given.horizontal
+    src_b, tgt_b = crsread._base(src_h), crsread._base(tgt_h)
+    lon, lat = crsread.wgs84_points(src_h, mins, maxs)
     lon, lat = float(lon[0]), float(lat[0])
-    feet = tgt_h.is_projected and tgt_h.axis_info and "foot" in (tgt_h.axis_info[0].unit_name or "").lower()
-    if tgt_h.is_geographic or tgt_h.is_geocentric or feet:
-        final_h, code = _target_for(tgt_h, lon, lat)
+    unit = (tgt_b.axis_info[0].unit_name or "") if tgt_b.axis_info else ""
+    if tgt_b.is_geographic or tgt_b.is_geocentric or "foot" in unit.lower():
+        final_h, code = _target_for(tgt_b, lon, lat)
     else:
-        final_h, code = tgt_h, given.epsg or tgt_h.to_epsg(min_confidence=70)
-    file_vertical = next((c for c in file_info.crs.sub_crs_list if c.is_vertical), None) \
-        if file_info.crs.is_compound else None
-    given_vertical = next((c for c in given.crs.sub_crs_list if c.is_vertical), None) \
-        if given.crs.is_compound else None
-    z_factor = 1.0
-    vertical_out = None
-    if file_vertical is not None and not src_h.is_geocentric:
-        vertical_out, z_factor = _vertical_in_metres(file_vertical)
-    elif given_vertical is not None and not src_h.is_geocentric:
-        vertical_out, z_factor = _vertical_in_metres(given_vertical)
-        if src_h.is_projected and src_h.axis_info:
-            z_factor = src_h.axis_info[0].unit_conversion_factor
-    elif src_h.is_projected and src_h.axis_info and "foot" in (src_h.axis_info[0].unit_name or "").lower():
-        z_factor = src_h.axis_info[0].unit_conversion_factor
+        final_h = tgt_h
+        code = given.epsg if not tgt_h.is_bound else None
+        if code is None and not tgt_h.is_bound:
+            code = tgt_h.to_epsg(min_confidence=90)
+    fv, gv = crsread.vertical_of(file_info), crsread.vertical_of(given)
+    ellipsoidal = src_b.is_geocentric or (src_b.is_geographic and len(src_b.axis_info) > 2)
+    vertical_out, z_factor, height_note = None, 1.0, ""
+    if fv is not None:
+        vertical_out, z_factor = _vertical_in_metres(fv)
+        if gv is not None and not (fv.datum and gv.datum and fv.datum.name == gv.datum.name):
+            height_note = f"; heights kept in {vertical_out.name} (the given {gv.name} would need a datum transformation)"
+    elif ellipsoidal:
+        if gv is not None:
+            height_note = f"; heights are ellipsoidal (the given {gv.name} would need a geoid model)"
+    else:
+        if src_b.is_projected and src_b.axis_info and "foot" in (src_b.axis_info[0].unit_name or "").lower():
+            z_factor = src_b.axis_info[0].unit_conversion_factor
+        if gv is not None:
+            vertical_out, z_factor = _vertical_in_metres(gv)
     target = final_h
     if vertical_out is not None:
         from pyproj.crs import CompoundCRS
@@ -216,13 +228,27 @@ def plan_reproject(file_info, given, mins, maxs) -> Conversion:
     xs = np.array([mins[0], maxs[0], mins[0], maxs[0], centre[0]])
     ys = np.array([mins[1], mins[1], maxs[1], maxs[1], centre[1]])
     zs = np.array([mins[2], mins[2], maxs[2], maxs[2], centre[2]])
-    X, Y, Z = conv.apply(xs, ys, zs)
+    try:
+        X, Y, Z = conv.apply(xs, ys, zs)
+        X, Y, Z = np.asarray(X, dtype=float), np.asarray(Y, dtype=float), np.asarray(Z, dtype=float)
+        desc = pyproj.Transformer.from_crs(src_h, final_h, always_xy=True).description
+    except Exception as e:  # noqa: BLE001
+        raise Rejected(f"The points cannot be reprojected from {crsread.label(file_info)} to {given.name} ({e}).") from e
+    if not (np.all(np.isfinite(X)) and np.all(np.isfinite(Y)) and np.all(np.isfinite(Z))):
+        raise Rejected(f"The points cannot be reprojected from {crsread.label(file_info)} to {given.name}: "
+                       "PROJ gives no finite coordinates.")
     conv.offset = (math.floor(float(np.min(X))), math.floor(float(np.min(Y))), math.floor(float(np.min(Z))))
-    desc = pyproj.Transformer.from_crs(src_h, final_h, always_xy=True).description
-    via = "" if final_h is tgt_h else f" (the given CRS {tgt_h.name} is not metric: its UTM zone)"
-    heights = f"; heights kept in {vertical_out.name}" if vertical_out is not None else (
-        "; heights are ellipsoidal" if src_h.is_geocentric else "")
-    conv.method = (f"Reprojected from the file's CRS {src_h.name} to the given CRS {target.name} (EPSG:{code})"
-                   f"{via} with PROJ ({desc}); scale {UTM_SCALE} m"
-                   + (f", Z multiplied by {z_factor}" if z_factor != 1.0 else "") + heights + ".")
+    limit = (2 ** 31 - 1) * UTM_SCALE
+    if any(float(np.max(v)) - o > limit for v, o in zip((X, Y, Z), conv.offset)):
+        raise Rejected(f"Reprojected to {final_h.name}, the data span more than {limit / 1000:.0f} km, which LAS "
+                       f"cannot store at {UTM_SCALE} m.")
+    via = "" if final_h is tgt_h else f" (the given CRS {tgt_b.name} is not in metres: its UTM zone)"
+    if not height_note and fv is None and ellipsoidal:
+        height_note = "; heights are ellipsoidal"
+    elif not height_note and vertical_out is not None:
+        height_note = f"; heights in {vertical_out.name}"
+    ident = f"EPSG:{code}" if code else "no EPSG code"
+    conv.method = (f"Reprojected from the file's CRS {crsread.label_full(file_info)} to the given CRS {target.name} "
+                   f"({ident}){via} with PROJ ({desc}); scale {UTM_SCALE} m"
+                   + (f", Z multiplied by {z_factor}" if z_factor != 1.0 else "") + height_note + ".")
     return conv

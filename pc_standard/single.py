@@ -76,6 +76,7 @@ def run_single(f: str, output_folder: str, min_density: int, log: RLogger,
             _cr.parse_source_crs(source_crs)
         except ValueError as e:
             raise Rejected(f"The source CRS \"{source_crs[:60]}\" cannot be used: {e}.") from e
+        decide_crs(hdr0, source_crs)  # stops (Rejected) before any existing output is removed
     fname = os.path.basename(f)
     import re
     fname = re.sub(r"\.las$|\.laz$", "", fname, count=1)
@@ -106,19 +107,11 @@ def run_single(f: str, output_folder: str, min_density: int, log: RLogger,
         raise
 
 
-def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_tmp_path, min_density,
-                     log, res, source_crs=None, timer=None):
-    from .validate import Rejected
-    log.info(f"Attempting to read file directly: {f}")
-    log.info(f"File size: {os.path.getsize(f)} bytes")
-    log.info(f"Loading data from {f}...")
-
-    hdr = read_header(f)
-    layout = column_layout(hdr)
-    names = [n for n, _ in layout]
-    kinds = dict(layout)
-    n_total = hdr.point_count
+def decide_crs(hdr, source_crs, log=None):
+    """The CRS of the file combined with --source-crs: (CrsInfo | None, the file CRS's problems).
+    Raises Rejected. Called once before any existing output is touched (log=None) and in the run."""
     from . import crsread
+    from .validate import Rejected
     crs_info = crsread.read_crs(hdr)  # 1.3.0 CRS reader
     crs_problems: list = []
     if crs_info is not None:
@@ -132,11 +125,30 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
                            "give the right CRS with --source-crs, or 'local' to keep the coordinates as they are.")
         if crs_problems:
             for p in crs_problems:
-                log.warn(f"CRS {crs_info.name} not usable: {p}")
+                if log is not None:
+                    log.warn(f"CRS {crs_info.name} not usable: {p}")
             crs_info = None
     crs_info, crs_notes = crsread.resolve(crs_info, source_crs, hdr.mins, hdr.maxs)
     for n_ in crs_notes:  # what happened to the source CRS: log only (3DT-3544)
-        log.warn(n_)
+        if log is not None:
+            log.warn(n_)
+    return crs_info, crs_problems
+
+
+def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_tmp_path, min_density,
+                     log, res, source_crs=None, timer=None):
+    from .validate import Rejected
+    log.info(f"Attempting to read file directly: {f}")
+    log.info(f"File size: {os.path.getsize(f)} bytes")
+    log.info(f"Loading data from {f}...")
+
+    hdr = read_header(f)
+    layout = column_layout(hdr)
+    names = [n for n, _ in layout]
+    kinds = dict(layout)
+    n_total = hdr.point_count
+    from . import crsread
+    crs_info, crs_problems = decide_crs(hdr, source_crs, log)
     from . import convert
     if crs_info is None and convert.looks_earth_centred(hdr.mins, hdr.maxs) and \
             not (source_crs and source_crs.strip().lower() == "local"):
@@ -217,6 +229,9 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
     if extend_z < -100 or extend_z > 5500:
         log.error("Z coordinate range is not plausible: < -100 or > 5500")
 
+    if crs_info is not None and crs_info.reproject_to is not None:
+        # the header bounds may be stale: check the given CRS's area with the points read
+        crsread.check_reproject_area(crs_info, crs_info.reproject_to, (xr[0], yr[0], zr[0]), (xr[1], yr[1], zr[1]))
     ring = hull.result()  # R: chull on all points (sampled above 5e8 points, unseeded)
     # Degrees, Earth-centred X/Y and feet are no metric plane: when the coordinates will be
     # converted, the hull and the density come from the converted points (pass B).
@@ -270,7 +285,7 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
             convex_hull_wgs84 = np.column_stack([lon, lat])
             if np.any((lon >= 180) | (lon <= -180) | (lat >= 90) | (lat <= -90)) or not np.all(np.isfinite(convex_hull_wgs84)):
                 log.warn("Implausible bbox detected.")
-                if crs_info.source.startswith("source_crs"):
+                if crs_info.source.startswith("source_crs") or crs_info.reproject_to is not None:
                     # A given CRS never falls back to local in silence: the header bounds let it
                     # pass (zeroed in dataset 3374), the points do not.
                     raise Rejected(f"The source CRS {crs_info.name} does not fit the data: the points land "
@@ -328,8 +343,9 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
         if conv is not None:
             log.warn(conv.method)
             tgt = conv.target
-            crs_out = geo.Crs(f"EPSG:{conv.target_epsg}", tgt.to_wkt("WKT2_2019", pretty=True), conv.target_epsg, tgt)
-            if hdr.version_minor >= 4:
+            crs_out = geo.Crs(f"EPSG:{conv.target_epsg}" if conv.target_epsg else tgt.name,
+                              tgt.to_wkt("WKT2_2019", pretty=True), conv.target_epsg, tgt)
+            if hdr.version_minor >= 4 or not conv.target_epsg:
                 rh.set_wkt(tgt.to_wkt("WKT1_GDAL"))
             else:
                 rh.set_geokeys_projected(conv.target_epsg)
@@ -494,7 +510,8 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
                   ("wkt", wkt_out)]
         if crs_info.reproject_to is not None and conv is not None:
             from .crsread import label as _label
-            cblock.append(("reprojected_from", f"{_label(crs_info)} ({crs_info.source})"))
+            from .crsread import label_full as _label_full
+            cblock.append(("reprojected_from", f"{_label_full(crs_info)} ({crs_info.source})"))
     crs_block = RList.named([(k, RVec("int" if k == "epsg" else "chr", [v])) for k, v in cblock] +
                             [("repairs", RVec("chr", list(crs_info.repairs) if crs_info is not None else [], asis=True))])
     conv_block = NULL if conv is None else RList.named([

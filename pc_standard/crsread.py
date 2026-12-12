@@ -721,6 +721,11 @@ def _check_heights(file_info, src):
     gv = vertical_of(src)
     if gv is None:
         return
+    if _geogcs_angle_unit_is_meter(file_info.raw or "") and "VERT_CS" in (file_info.raw or "").upper():
+        # a RIEGL "Meter" WKT repaired to its 2D EPSG code had a VERT_CS (ellipsoidal heights)
+        raise Rejected(f"The file's WKT names its own height system; the given CRS names {gv.name}. Converting "
+                       "heights between datums needs a geoid model, which this tool does not apply: give the "
+                       "horizontal CRS alone to keep the file's heights.")
     fv = vertical_of(file_info)
     if fv is not None:
         if fv.datum is not None and gv.datum is not None and fv.datum.name == gv.datum.name:
@@ -961,6 +966,9 @@ def _meter_repair_mismatch(info):
     if not _geogcs_angle_unit_is_meter(raw):
         return None
     pyproj = _pyproj()
+    for m in re.finditer(r"(?i)TOWGS84\[([^\]]*)\]", raw):
+        if any(abs(float(x)) > 1e-12 for x in re.findall(r"-?\d+(?:\.\d*)?(?:[eE][-+]?\d+)?", m.group(1))):
+            return "its WKT has the \"Meter\" angle unit and a datum shift (TOWGS84); it cannot be repaired safely"
     i = raw.upper().find("GEOGCS[")
     fixed = raw[:i] + _METER_UNIT.sub('UNIT["degree",0.0174532925199433]', raw[i:], count=1)
     try:
@@ -1058,6 +1066,18 @@ def check_geokeys_with_source(hdr, info, role="file's CRS"):
         if vcrs is None and int(hunit) != 9001:
             # metres without a height system is the usual LAStools pattern; feet would be misread
             stop(f"heights in feet (unit code {int(hunit)}) without a height system")
+        if vcrs is None and info is not None:
+            h_ = _base(info.exact or info.horizontal)
+            if h_.is_projected and abs(h_.axis_info[0].unit_conversion_factor - f_) > 1e-9:
+                stop(f"heights in metres while its map coordinates are in {h_.axis_info[0].unit_name}")
+    if info is None:
+        centre = ((hdr.mins[0] + hdr.maxs[0]) / 2, (hdr.mins[1] + hdr.maxs[1]) / 2)
+        try:
+            info = _geokeys_info(gk, [], centre, explicit=True)  # e.g. "EPSG: 4805" the 1.3.0 reader misses
+        except Exception:  # noqa: BLE001
+            info = None
+        if info is None and (vcrs is not None or (gk.value(3076) not in (None, 0, 9001))):
+            stop("a height system or unit but no horizontal CRS the tool can read")
     lunit = gk.value(3076) or gk.value(2052)
     if lunit not in (None, 0) and info is not None:
         f_ = {9001: 1.0, 9002: 0.3048, 9003: 0.3048006096012192}[int(lunit)]
@@ -1065,14 +1085,19 @@ def check_geokeys_with_source(hdr, info, role="file's CRS"):
         if h_.is_projected and abs(h_.axis_info[0].unit_conversion_factor - f_) > 1e-9:
             stop(f"linear unit code {int(lunit)} for a CRS in {h_.axis_info[0].unit_name}")
     if info is not None and info.source == "file_wkt" and vertical_of(info) is None and vcrs is not None \
-            and not info.ellipsoidal_z:
+            and not info.ellipsoidal_z and (info.exact is info.horizontal or (info.exact is not None and info.exact.is_bound)):
+        # (a custom WKT gets no height attached: it is either relabelled to the GeoKeys or stopped later)
         # the WKT names no height system, the GeoKeys do: the file says what Z is
         try:
             centre = ((hdr.mins[0] + hdr.maxs[0]) / 2, (hdr.mins[1] + hdr.maxs[1]) / 2)
-            comp = _pyproj().crs.CompoundCRS(name=f"{info.crs.name} + {vcrs.name}", components=[info.crs, vcrs])
+            exact = info.exact
+            base_h = exact if (exact is not None and exact.is_bound) else info.crs
+            comp = _pyproj().crs.CompoundCRS(name=f"{info.crs.name} + {vcrs.name}", components=[base_h, vcrs])
             keep_geokeys = info.geokeys
             info = _finish(info.source, comp, list(info.repairs), info.raw, centre=centre)
             info.geokeys = keep_geokeys
+            if exact is not None and exact.is_bound:
+                info.exact = info.horizontal = exact  # keep the datum shift
         except Exception:  # noqa: BLE001
             stop("a height system that cannot be combined with the WKT's CRS")
     if info is not None and info.source == "file_citation":
@@ -1080,6 +1105,9 @@ def check_geokeys_with_source(hdr, info, role="file's CRS"):
         again = _geokeys_info(gk, list(info.repairs), centre, explicit=True)
         if again is not None:
             info = again
+    if info is not None and info.source in ("file_geokeys", "file_citation") and vertical_of(info) is None \
+            and _vertical_code(gk) is not None and info.exact is not info.horizontal:
+        stop("a height system next to a CRS that is not an exact EPSG definition")
     if info is not None and info.source in ("file_geokeys", "file_citation") and vertical_of(info) is None \
             and _vertical_code(gk) is not None:
         try:

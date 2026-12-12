@@ -99,8 +99,15 @@ def run_single(f: str, output_folder: str, min_density: int, log: RLogger,
             raise _Rejected(f"The output path {p_} is a folder; remove or rename it first.")
     aside = None
     kept = []
-    laz_existed = os.path.lexists(final_laz)
     stage = None
+
+    def _exists(path):
+        # only "not found" means absent; any other error stops before anything is moved
+        try:
+            os.lstat(path)
+            return True
+        except FileNotFoundError:
+            return False
 
     def _restore():
         for p_ in kept:
@@ -118,7 +125,7 @@ def run_single(f: str, output_folder: str, min_density: int, log: RLogger,
                         (metadata_path, f"Metadata {metadata_path} already existed and has been removed."),
                         (metadata_tmp_path, f"Temporary metadata {metadata_tmp_path} already existed and has been removed."),
                         (hulls[0], None), (hulls[1], None)):
-            if os.path.lexists(p_):
+            if _exists(p_):
                 if aside is None:
                     aside = tempfile.mkdtemp(prefix=f".{fname}.previous.", dir=output_folder)
                 os.replace(p_, os.path.join(aside, os.path.basename(p_)))
@@ -138,10 +145,11 @@ def run_single(f: str, output_folder: str, min_density: int, log: RLogger,
     except BaseException:
         log.to_file(None)
         try:
-            for p_ in ours + ([final_laz] if not laz_existed else []):
+            for p_ in ours:  # the LAZ is replaced only as the very last step: never removed here
                 try:
-                    if os.path.lexists(p_) and not os.path.isdir(p_):
-                        os.remove(p_)
+                    os.remove(p_)
+                except FileNotFoundError:
+                    pass
                 except OSError:
                     pass
         finally:

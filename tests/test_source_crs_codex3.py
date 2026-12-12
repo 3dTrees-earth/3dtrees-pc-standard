@@ -358,3 +358,82 @@ def test_metre_height_unit_without_height_system_is_fine(tmp_path):
     w = pyproj.CRS(26918).to_wkt("WKT1_GDAL")
     p = _wkt_keys(tmp_path, "a.las", w, [(3072, 0, 1, 26918), (4099, 0, 1, 9001)])
     assert run_tool(p, tmp_path / "o", "--source-crs", "26918") == 0
+
+
+# review 7 ------------------------------------------------------------------------------------
+def test_lookup_error_at_start_stops_without_touching_outputs(tmp_path, monkeypatch):
+    p = make_las(tmp_path / "a.las", epsg=25832)
+    out = tmp_path / "o"
+    assert run_tool(p, out) == 0
+    before = {n: open(out / n, "rb").read() for n in os.listdir(out)}
+    import pc_standard.single as single
+    real = os.lstat
+    hit = {"n": 0}
+
+    def flaky(path, *a, **k):
+        if str(path).endswith("a.json") and hit["n"] == 0:
+            hit["n"] += 1
+            raise OSError(5, "EIO")
+        return real(path, *a, **k)
+    monkeypatch.setattr(single.os, "lstat", flaky)
+    try:
+        run_tool(p, out, "--source-crs", "3857")
+    except OSError:
+        pass
+    monkeypatch.undo()
+    assert {n: open(out / n, "rb").read() for n in os.listdir(out)} == before
+
+
+def test_in_place_input_is_never_removed(tmp_path):
+    out = tmp_path / "o"
+    out.mkdir()
+    p = make_las(out / "a.las", epsg=4326, x0=16.3, y0=48.2, z0=300, extent=0.001,
+                 scale=(1e-7, 1e-7, 0.001), offset=(0, 0, 0))
+    import shutil
+    lz = out / "a.laz"
+    assert run_tool(p, tmp_path / "first") == 0
+    shutil.copy(tmp_path / "first" / "a.laz", lz)
+    with open(lz, "r+b") as f:  # stale header in the in-place LAZ input
+        f.seek(179)
+        f.write(struct.pack("<6d", 7.86, 7.85, 48.01, 48.0, 310.0, 300.0))
+    assert run_tool(lz, out, "--source-crs", "32632") == 1
+    assert lz.exists()
+
+
+def test_citation_only_with_a_space_is_read_with_a_source_crs(tmp_path):
+    asc = b"EPSG: 4805|\0"
+    keys = geokeys((1024, 0, 1, 2), (2048, 0, 1, 32767), (2049, 34737, len(asc), 0))
+    vlrs = (laspy.VLR("LASF_Projection", 34735, "", keys), laspy.VLR("LASF_Projection", 34737, "", asc))
+    p = make_las(tmp_path / "a.las", epsg=None, vlrs=vlrs, x0=33.95267527, y0=44.93514279, z0=200, extent=0.001,
+                 scale=(1e-8, 1e-8, 0.001), offset=(33.0, 44.0, 0))
+    out = tmp_path / "o"
+    assert run_tool(p, out, "--source-crs", "4326") == 0
+    assert json.load(open(out / "a.json"))["crs"]["epsg"] == 32633  # Ferro degrees -> 16.29 E
+
+
+def test_feet_crs_with_metre_height_key_stops(tmp_path):
+    keys = [(3072, 0, 1, 2272), (3076, 0, 1, 9003), (4099, 0, 1, 9001)]
+    p = make_las(tmp_path / "a.las", epsg=None, x0=2690000, y0=235000, z0=100, extent=100,
+                 vlrs=(laspy.VLR("LASF_Projection", 34735, "", geokeys((1024, 0, 1, 1), *keys)),))
+    assert run_tool(p, tmp_path / "o", "--source-crs", "2272") == 1
+
+
+def test_height_keys_without_horizontal_stop(tmp_path):
+    keys = [(4096, 0, 1, 6360), (4099, 0, 1, 9003)]
+    p = make_las(tmp_path / "a.las", epsg=None, x0=486300, y0=4422200,
+                 vlrs=(laspy.VLR("LASF_Projection", 34735, "", geokeys((1024, 0, 1, 1), *keys)),))
+    assert run_tool(p, tmp_path / "o", "--source-crs", "26918") == 1
+
+
+def test_riegl_with_a_given_height_system_stops(tmp_path, capsys):
+    p = make_las(tmp_path / "a.las", pf=6, version="1.4", wkt=RIEGL_543, x0=263000, y0=4424700, z0=310)
+    assert run_tool(p, tmp_path / "o", "--source-crs", "EPSG:32630+3855") == 1
+    assert "geoid model" in capsys.readouterr().err
+
+
+def test_meter_wkt_with_a_datum_shift_stops(tmp_path):
+    w = pyproj.CRS(5677).to_wkt("WKT1_GDAL").replace('AUTHORITY["EPSG","6314"]]', 'TOWGS84[100,200,300,0,0,0,0],AUTHORITY["EPSG","6314"]]', 1)
+    w = w.replace('UNIT["degree",0.0174532925199433,AUTHORITY["EPSG","9122"]]', 'UNIT["Meter",1]', 1)
+    e, n = pyproj.Transformer.from_crs(25832, 31467, always_xy=True).transform(413000, 5318000)
+    p = make_las(tmp_path / "a.las", pf=6, version="1.4", wkt=w, x0=e, y0=n)
+    assert run_tool(p, tmp_path / "o", "--source-crs", "25832") == 1

@@ -94,7 +94,7 @@ def test_meter_repair_with_other_parameters_stops(tmp_path, capsys):
         'central_meridian",9', 'central_meridian",9.123')
     p = make_las(tmp_path / "a.las", epsg=None)
     assert run_tool(p, tmp_path / "o", "--source-crs", w) == 1
-    assert "differs from EPSG:32632" in capsys.readouterr().err
+    assert "is not the same CRS as EPSG:32632" in capsys.readouterr().err
 
 
 def test_genuine_meter_repair_still_works(tmp_path):
@@ -106,10 +106,12 @@ def test_genuine_meter_repair_still_works(tmp_path):
     assert json.load(open(out / "a.json"))["crs"]["epsg"] == 32632
 
 
-def test_3d_epsg_crs_9895_is_accepted(tmp_path):
+def test_3d_epsg_crs_9895_stops_cleanly(tmp_path, capsys):
+    # review 5: reprojecting into 9895 would need a 3D (ellipsoidal) transformation of Z
     e, n = pyproj.Transformer.from_crs(4326, 2169, always_xy=True).transform(6.13, 49.61)
     p = make_las(tmp_path / "a.las", epsg=None, x0=e, y0=n, z0=300)
-    assert run_tool(p, tmp_path / "o", "--source-crs", "9895") == 0
+    assert run_tool(p, tmp_path / "o", "--source-crs", "9895") == 1
+    assert "3D projected CRS" in capsys.readouterr().err
 
 
 def test_compound_with_a_temporal_part_stops(tmp_path):
@@ -153,3 +155,88 @@ def test_a_foreign_file_at_the_old_pid_temp_name_is_untouched(tmp_path):
     foreign.write_text("not mine")
     assert run_tool(p, out) == 0
     assert foreign.read_text() == "not mine"
+
+
+# review 5 ------------------------------------------------------------------------------------
+def test_geokeys_only_user_defined_keeps_its_height(tmp_path, capsys):
+    p = make_las(tmp_path / "a.las", epsg=None, vlrs=ud_keys(-75.0, vertical=6360), x0=486300, y0=4422200, z0=100,
+                 extent=50)
+    out = tmp_path / "o"
+    assert run_tool(p, out, "--source-crs", "32618") == 0
+    a, (x, y, z, crs) = laspy.read(p), pts(out / "a.laz")
+    assert crs.is_compound and "NAVD88" in crs.sub_crs_list[1].name
+    np.testing.assert_allclose(z, np.asarray(a.z) * 0.3048006096, rtol=0, atol=0.002)
+    assert run_tool(p, tmp_path / "o2", "--source-crs", "EPSG:26918+3855") == 1
+
+
+def test_geokeys_only_user_defined_depth_stops(tmp_path):
+    p = make_las(tmp_path / "a.las", epsg=None, vlrs=ud_keys(-75.0, vertical=6358), x0=486300, y0=4422200, z0=100,
+                 extent=50)
+    assert run_tool(p, tmp_path / "o", "--source-crs", "32618") == 1
+
+
+def test_citation_epsg_code_read_directly():
+    from pc_standard.crsread import GeoKeys, _from_citation  # noqa: F401
+    import pc_standard.crsread as cr
+
+    class G:
+        ascii = "EPSG:4979|"
+
+        def value(self, key):
+            return None
+    assert cr._from_citation(G())[0] == 4979
+
+
+def _ud_keys_units(linear=9001, angular=None, vertical=None):
+    keys = [(1024, 0, 1, 1), (2048, 0, 1, 4269), (3072, 0, 1, 32767), (3075, 0, 1, 1), (3076, 0, 1, linear),
+            (3080, 34736, 1, 0), (3081, 34736, 1, 1), (3082, 34736, 1, 2), (3083, 34736, 1, 3), (3092, 34736, 1, 4)]
+    if angular:
+        keys.append((2054, 0, 1, angular))
+    if vertical:
+        keys.append((4096, 0, 1, vertical))
+    return (laspy.VLR("LASF_Projection", 34735, "", geokeys(*keys)),
+            laspy.VLR("LASF_Projection", 34736, "", struct.pack("<5d", -75.0, 0.0, 500000.0, 0.0, 0.9996)))
+
+
+def test_geokeys_unit_codes_km_grads_and_user_defined_height_stop(tmp_path):
+    for i, kw in enumerate(({"linear": 9036}, {"angular": 9105}, {"vertical": 32767}, {"vertical": 50000})):
+        p = make_las(tmp_path / f"a{i}.las", epsg=None, vlrs=_ud_keys_units(**kw), x0=486300, y0=4422200)
+        assert run_tool(p, tmp_path / f"o{i}", "--source-crs", "32618") == 1, kw
+
+
+def test_meter_repair_bypasses_stop(tmp_path):
+    base = pyproj.CRS(32632).to_wkt("WKT1_GDAL").replace(
+        'UNIT["degree",0.0174532925199433,AUTHORITY["EPSG","9122"]]', 'UNIT["Meter",1]')
+    variants = [base.replace("GEOGCS[", "geogcs[").replace('central_meridian",9', 'central_meridian",9.123'),
+                base.replace('PRIMEM["Greenwich",0', 'PRIMEM["Greenwich",1')]
+    for i, w in enumerate(variants):
+        p = make_las(tmp_path / f"a{i}.las", epsg=None)
+        assert run_tool(p, tmp_path / f"o{i}", "--source-crs", w) == 1
+
+
+def test_persistent_cleanup_failure_still_restores(tmp_path, monkeypatch):
+    p = make_las(tmp_path / "a.las", epsg=25832)
+    out = tmp_path / "o"
+    assert run_tool(p, out) == 0
+    before = {n: open(out / n, "rb").read() for n in os.listdir(out) if n != "a.log.jsonl"}
+    import pc_standard.single as single
+    real_replace, real_remove = os.replace, os.remove
+
+    def fail_laz(a, b):
+        if str(b).endswith("a.laz") and ".staging." in str(a):
+            raise OSError(28, "No space left on device")
+        return real_replace(a, b)
+
+    def stuck_log(p_):
+        if str(p_).endswith("a.log.jsonl"):
+            raise PermissionError("busy")
+        return real_remove(p_)
+    monkeypatch.setattr(single.os, "replace", fail_laz)
+    monkeypatch.setattr(single.os, "remove", stuck_log)
+    try:
+        run_tool(p, out, "--source-crs", "3857")
+    except OSError:
+        pass
+    monkeypatch.undo()
+    after = {n: open(out / n, "rb").read() for n in os.listdir(out) if n != "a.log.jsonl" and os.path.isfile(out / n)}
+    assert after == before

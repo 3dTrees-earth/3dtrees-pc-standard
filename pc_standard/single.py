@@ -103,13 +103,15 @@ def run_single(f: str, output_folder: str, min_density: int, log: RLogger,
     stage = None
 
     def _restore():
+        failed = False
         for p_ in kept:
             src_ = os.path.join(aside, os.path.basename(p_))
-            if os.path.lexists(src_):
-                if os.path.lexists(p_):
-                    os.remove(p_)
-                os.replace(src_, p_)
-        if aside is not None:
+            try:
+                if os.path.lexists(src_):
+                    os.replace(src_, p_)  # replaces whatever the failed run left there
+            except OSError:
+                failed = True
+        if aside is not None and not failed:
             shutil.rmtree(aside, ignore_errors=True)
     try:
         for p_, msg in ((log_path, f"Log {log_path} already existed and has been removed."),
@@ -157,6 +159,8 @@ def decide_crs(hdr, source_crs, log=None):
     from . import crsread
     from .validate import Rejected
     crs_info = crsread.read_crs(hdr)  # 1.3.0 CRS reader
+    if source_crs and source_crs.strip().lower() != "local":
+        crs_info = crsread.check_geokeys_with_source(hdr, crs_info)
     crs_problems: list = []
     if crs_info is not None:
         from . import plausible

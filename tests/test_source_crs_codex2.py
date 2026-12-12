@@ -171,11 +171,11 @@ def test_towgs84_kept_when_file_and_source_agree(tmp_path):
 
 
 # 8. 3D projected WKT -------------------------------------------------------------------------
-def test_3d_projected_target(tmp_path):
+def test_3d_projected_target_stops_cleanly(tmp_path, capsys):
     p = make_las(tmp_path / "a.las", epsg=25832)
     out = tmp_path / "o"
-    assert run_tool(p, out, "--source-crs", pyproj.CRS(32632).to_3d().to_wkt()) == 0
-    assert pts(out / "a.laz")[3].to_epsg() == 32632
+    assert run_tool(p, out, "--source-crs", pyproj.CRS(32632).to_3d().to_wkt()) == 1
+    assert "3D projected CRS" in capsys.readouterr().err and os.listdir(out) == []
 
 
 def test_3d_projected_file_given_its_horizontal_is_not_requantized(tmp_path):

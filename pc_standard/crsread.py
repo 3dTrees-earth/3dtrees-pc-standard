@@ -201,8 +201,12 @@ def _from_citation(gk: GeoKeys):
             if part.lower() in names:
                 return names[part.lower()], part
             code = re.fullmatch(r"(?i)epsg[: ]?(\d{4,6})", part)
-            if code and int(code.group(1)) in names.values():
-                return int(code.group(1)), part
+            if code:
+                try:
+                    _pyproj().CRS.from_epsg(int(code.group(1)))  # every EPSG code, not only one per name
+                    return int(code.group(1)), part
+                except Exception:  # noqa: BLE001
+                    pass
     return None
 
 
@@ -528,6 +532,8 @@ def resolve(file_info, source_value, mins, maxs):
         relabel = True
         if vertical_of(src) is not None:
             file_info = file_info.geokeys  # an explicit height choice too
+        elif vertical_of(file_info) is None and vertical_of(file_info.geokeys) is not None:
+            file_info = file_info.geokeys  # only the GeoKeys say what Z is
         elif vertical_of(file_info) is not None:
             _check_vertical(vertical_of(file_info), "file's CRS", file_info.name)
             if src.ellipsoidal_z or is_ellipsoidal(src):
@@ -883,7 +889,10 @@ def check_supported(info, role):
         stop("it combines other parts than a horizontal CRS and a height system")
     code = hb.to_epsg(min_confidence=70)
     ok = code is not None and _equivalent(pyproj.CRS.from_epsg(code), hb)
-    if not ok and info.defined is not None and len(info.defined.axis_info) > 2:
+    if role == "given CRS" and info.defined is not None and not info.defined.is_compound and hb.is_projected \
+            and len(info.defined.axis_info) > 2:
+        stop("it is a 3D projected CRS (ellipsoidal heights would need a 3D transformation); give its 2D EPSG code")
+    if not ok and info.defined is not None and not info.defined.is_compound and len(info.defined.axis_info) > 2:
         c3 = info.defined.to_epsg(min_confidence=70)  # a 3D EPSG CRS (e.g. 9895) whose 2D part has no code
         ok = c3 is not None and _equivalent(pyproj.CRS.from_epsg(c3), info.defined)
     if not ok:
@@ -934,19 +943,20 @@ def _check_vertical(v, role, name):
         stop(f"its height unit is {ax.unit_name}")
 
 
-_METER_UNIT = re.compile(r'UNIT\["Meter",\s*1(?:\.0*)?(?:\s*,\s*AUTHORITY\["EPSG",\s*"9001"\])?\]')
+_METER_UNIT = re.compile(r'UNIT\["Meter",\s*1(?:\.0*)?(?:\s*,\s*AUTHORITY\["EPSG",\s*"9001"\])?\]', re.IGNORECASE)
 
 
 def _meter_repair_mismatch(info):
-    """The RIEGL "Meter" repair takes the WKT's own EPSG code: with --source-crs, the rest of the WKT
-    must say the same (projection parameters, ellipsoid), else it is a reason to stop."""
+    """The RIEGL "Meter" repair takes the WKT's own EPSG code: with --source-crs the WKT, with its
+    geographic angle unit corrected, must be equivalent to that EPSG CRS, else it is a reason to stop."""
     raw = info.raw or ""
-    if "GEOGCS" not in raw or not _geogcs_angle_unit_is_meter(raw):
+    if not _geogcs_angle_unit_is_meter(raw):
         return None
     pyproj = _pyproj()
-    fixed = _METER_UNIT.sub('UNIT["degree",0.0174532925199433]', raw, count=1)
+    i = raw.upper().find("GEOGCS[")
+    fixed = raw[:i] + _METER_UNIT.sub('UNIT["degree",0.0174532925199433]', raw[i:], count=1)
     try:
-        given = pyproj.CRS.from_wkt(fixed)
+        given = _base(pyproj.CRS.from_wkt(fixed))
         claimed = pyproj.CRS.from_epsg(info.epsg) if info.epsg else None
     except Exception:  # noqa: BLE001
         return "its WKT with the \"Meter\" angle unit cannot be checked against its EPSG code"
@@ -954,15 +964,47 @@ def _meter_repair_mismatch(info):
         return "its WKT with the \"Meter\" angle unit names no EPSG code"
     g = given.sub_crs_list[0] if given.is_compound else given
     c = claimed.sub_crs_list[0] if claimed.is_compound else claimed
-    g, c = _base(g), _base(c)
-    try:
-        same_e = abs(g.ellipsoid.semi_major_metre - c.ellipsoid.semi_major_metre) < 1e-3 and \
-            abs(g.ellipsoid.inverse_flattening - c.ellipsoid.inverse_flattening) < 1e-6
-        gp = {p.name: p.value for p in (g.coordinate_operation.params if g.coordinate_operation else [])}
-        cp = {p.name: p.value for p in (c.coordinate_operation.params if c.coordinate_operation else [])}
-        same_p = set(gp) == set(cp) and all(abs(float(gp[k]) - float(cp[k])) < 1e-9 for k in gp)
-    except Exception:  # noqa: BLE001
-        return "its WKT with the \"Meter\" angle unit cannot be checked against its EPSG code"
-    if not (same_e and same_p):
-        return f"its WKT (with the \"Meter\" angle unit) differs from EPSG:{info.epsg}, the code it claims"
+    if not _equivalent(_base(g), c):
+        return f"its WKT (with the \"Meter\" angle unit) is not the same CRS as EPSG:{info.epsg}, the code it claims"
     return None
+
+
+_LINEAR_OK = {9001, 9002, 9003}      # metre, foot, US survey foot
+_ANGULAR_OK = {9102, 9122}           # degree
+
+
+def check_geokeys_with_source(hdr, info, role="file's CRS"):
+    """With --source-crs: the GeoKeys must not declare units or height systems the tool would read
+    wrongly (km, grads, a user-defined or unknown height system). Returns ``info`` with the height
+    system the GeoKeys name, when they name one and ``info`` has none (user-defined, citation)."""
+    from .validate import Rejected
+    gk = read_geokeys(hdr)
+    if gk is None:
+        return info
+
+    def stop(why):
+        raise Rejected(f"The {role} is not supported for --source-crs: its GeoKeys declare {why}. Give the EPSG "
+                       "code of a metric, feet, degree or Earth-centred CRS (optionally + an EPSG height system).")
+    for key, ok, what in ((3076, _LINEAR_OK, "a linear unit"), (2052, _LINEAR_OK, "a linear unit"),
+                          (4099, _LINEAR_OK, "a height unit"), (2054, _ANGULAR_OK, "an angular unit")):
+        v = gk.value(key)
+        if v not in (None, 0) and int(v) not in ok:
+            stop(f"{what} with code {int(v)}")
+    vk = gk.value(4096)
+    if vk not in (None, 0):
+        vk = int(vk)
+        if vk == 32767:
+            stop("a user-defined height system")
+        try:
+            _pyproj().CRS.from_epsg(vk)
+        except Exception:  # noqa: BLE001
+            stop(f"the unknown height system code {vk}")
+    if info is not None and info.source in ("file_geokeys", "file_citation") and vertical_of(info) is None \
+            and _vertical_code(gk) is not None:
+        try:
+            centre = ((hdr.mins[0] + hdr.maxs[0]) / 2, (hdr.mins[1] + hdr.maxs[1]) / 2)
+            info = _finish(info.source, _with_vertical(info.horizontal, gk, []), list(info.repairs), info.raw,
+                           centre=centre)
+        except Exception:  # noqa: BLE001
+            stop("a height system that cannot be combined with its horizontal CRS")
+    return info

@@ -507,7 +507,7 @@ def parse_source_crs(value: str):
     return info, False
 
 
-def resolve(file_info, source_value, mins, maxs, target_value=None):
+def resolve(file_info, source_value, mins, maxs, target_value=None, stale_info=None):
     """Combine the file CRS with --source-crs (relabel) and --target-crs (reproject).
     Returns (CrsInfo | None, notes).
 
@@ -534,7 +534,7 @@ def resolve(file_info, source_value, mins, maxs, target_value=None):
                 notes.append("The coordinates are local ('local' source CRS): the target CRS is not applied.")
             notes.append("Used the source CRS (local coordinates); the file's CRS, if any, is not used.")
             return None, notes
-        effective = _relabel(file_info, src, mins, maxs, notes)
+        effective = _relabel(file_info, src, mins, maxs, notes, stale_info=stale_info)
     if not target_value:
         return effective, notes
     try:
@@ -544,8 +544,8 @@ def resolve(file_info, source_value, mins, maxs, target_value=None):
     if t_local:
         raise Rejected("The target CRS cannot be 'local'; leave it out for local data.")
     _check_map_crs(tgt, "target CRS")
-    tgt = check_supported(tgt, "target CRS")
     check_target_metric(tgt)
+    tgt = check_supported(tgt, "target CRS")
     if effective is None:
         # A target asks for georeferenced output; without a known source it cannot be honoured.
         # Local data opt out explicitly with --source-crs local (the target is then not applied).
@@ -554,6 +554,13 @@ def resolve(file_info, source_value, mins, maxs, target_value=None):
                        "or 'local' for local coordinates.")
     check_supported(effective, "file's CRS" if not source_value else "source CRS")
     _check_heights(effective, tgt)
+    tv = vertical_of(tgt)
+    if tv is not None and vertical_of(effective) is None:
+        # the target's height system would only be a label on heights nobody named: one tile kept
+        # as it is and another reprojected would end in different heights (Codex review 11.3)
+        raise Rejected(f"The target CRS {label_full(tgt)} names the height system {tv.name}, but the file's "
+                       f"heights have none ({label_full(effective)}). Give the height system with --source-crs "
+                       f"(e.g. {label(effective)}+<height EPSG>), or a target without one.")
     if not same_crs(tgt, effective) or _height_units_differ(effective, tgt) or _height_not_metric(effective):
         return _reproject(effective, tgt, mins, maxs, notes)
     try:
@@ -573,11 +580,15 @@ def check_target_metric(tgt):
     tiles would then not share the requested CRS (Codex review 11.2)."""
     from .validate import Rejected
     base = _base(tgt.exact or tgt.horizontal)
-    ok = base is not None and base.is_projected and all(
+    raw = tgt.crs if tgt.crs is not None else base
+    three_d = raw is not None and not raw.is_compound and len(raw.axis_info) > 2
+    ok = base is not None and base.is_projected and not three_d and all(
         abs((a.unit_conversion_factor or 0) - 1.0) < 1e-12 for a in base.axis_info[:2])
     if not ok:
         kind = ("geographic (degrees)" if base is not None and base.is_geographic else
-                "Earth-centred" if base is not None and base.is_geocentric else "not in metres")
+                "Earth-centred" if base is not None and base.is_geocentric else
+                "a 3D projected CRS" if three_d else
+                "not in metres")
         raise Rejected(f"The target CRS {label_full(tgt)} is {kind}; give a projected CRS in metres "
                        "(for example the UTM zone of the data, EPSG:326xx or EPSG:258xx).")
 
@@ -591,7 +602,7 @@ def _check_map_crs(src, role):
                        "give a projected, geographic or Earth-centred CRS" + (", or 'local'." if role == "source CRS" else "."))
 
 
-def _relabel(file_info, src, mins, maxs, notes):
+def _relabel(file_info, src, mins, maxs, notes, stale_info=None):
     """--source-crs: the CRS the coordinates are in; it replaces the file's label (no reprojection).
     The file's height system stays when only a horizontal CRS is given."""
     from . import plausible
@@ -606,6 +617,11 @@ def _relabel(file_info, src, mins, maxs, notes):
         raise Rejected(f"The source CRS {src.name} puts the data at sea ({sea.split(': ', 1)[1].rstrip('.')}); "
                        "give the CRS that places it on land, or 'local'.")
     notes += [f"Warning about the source CRS {src.name}: {s_}" for s_ in soft]
+    replaced = file_info  # what the note says was replaced (None: the file names no usable CRS)
+    if file_info is None and stale_info is not None and (
+            vertical_of(stale_info) is not None or stale_info.height_unit is not None or is_ellipsoidal(stale_info)
+            or (stale_info.geokeys is not None and vertical_of(stale_info.geokeys) is not None)):
+        file_info = stale_info  # only its height evidence is used below
     if file_info is not None and vertical_of(src) is None and not src.horizontal.is_geocentric \
             and not (src.ellipsoidal_z or is_ellipsoidal(src)):
         # A height system the file names stays when the person gives only a horizontal CRS
@@ -639,8 +655,8 @@ def _relabel(file_info, src, mins, maxs, notes):
         raise
     except Exception:  # noqa: BLE001
         pass
-    if file_info is not None:
-        notes.append(f"The source CRS ({src.name}) replaces the file's CRS {file_info.name} (no reprojection).")
+    if replaced is not None:
+        notes.append(f"The source CRS ({src.name}) replaces the file's CRS {replaced.name} (no reprojection).")
     else:
         notes.append(f"Used the source CRS ({src.name}); the file names no usable CRS.")
     return src
@@ -791,6 +807,9 @@ def _check_heights(file_info, src):
                        "heights between datums needs a geoid model, which this tool does not apply: give the "
                        "horizontal CRS alone to keep the file's heights.")
     fv = vertical_of(file_info)
+    if fv is not None and (fv.axis_info[0].direction or "").lower() != "up":
+        raise Rejected(f"The file's height system {fv.name} is a depth (axis {fv.axis_info[0].direction}); "
+                       f"the given CRS names {gv.name}. Depths are not relabelled as heights.")
     if fv is not None:
         if fv.datum is not None and gv.datum is not None and fv.datum.name == gv.datum.name:
             return
@@ -836,6 +855,13 @@ def recheck_area(info, mins, maxs):
     if info is None:
         return
     if info.reproject_to is not None:
+        # both: the CRS the points are in (the given source, or the file's) and the target
+        try:
+            lon, lat = wgs84_points(info.exact or info.horizontal, mins, maxs)
+        except Exception:  # noqa: BLE001
+            lon = None
+        if lon is not None:
+            check_given_area(info, lon, lat, "the points read")
         check_reproject_area(info, info.reproject_to, mins, maxs)
         return
     try:

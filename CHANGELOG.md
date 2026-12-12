@@ -14,7 +14,12 @@
     Earth-centred targets stop: they would end in per-tile UTM zones). Data
     outside the target's area of use stop. A file with no usable CRS and no `--source-crs` stops (it cannot
     be reprojected). With `--source-crs local` the target is not applied. `--target-crs local` stops.
-  - Both together: relabel first, then reproject into the target if it differs.
+  - Both together: relabel first, then reproject into the target if it differs. The points read must
+    fit both the source's and the target's area of use.
+  - A target with a height system needs the file's own height system (or one given with
+    `--source-crs`); a 3D projected target stops. A depth axis is never relabelled as a height.
+  - A file CRS dropped as implausible (stale horizontal label) keeps its height system as evidence for a
+    `--source-crs` relabel. `--source-crs local` also ignores broken CRS records and the target.
   - Collection: with `--target-crs` every tile must already be in that CRS (run the single-file step with
     `--target-crs` first); the collection step does not reproject.
   - Neither flag: outputs are the same as 1.3.0, except the hull and density of converted inputs (below).

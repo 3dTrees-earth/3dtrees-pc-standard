@@ -432,12 +432,13 @@ def test_riegl_with_a_given_height_system_stops(tmp_path, capsys):
     assert "geoid model" in capsys.readouterr().err
 
 
-def test_meter_wkt_with_a_datum_shift_stops(tmp_path):
+def test_meter_wkt_with_a_datum_shift_stops(tmp_path, capsys):
     w = pyproj.CRS(5677).to_wkt("WKT1_GDAL").replace('AUTHORITY["EPSG","6314"]]', 'TOWGS84[100,200,300,0,0,0,0],AUTHORITY["EPSG","6314"]]', 1)
     w = w.replace('UNIT["degree",0.0174532925199433,AUTHORITY["EPSG","9122"]]', 'UNIT["Meter",1]', 1)
     e, n = pyproj.Transformer.from_crs(25832, 31467, always_xy=True).transform(413000, 5318000)
     p = make_las(tmp_path / "a.las", pf=6, version="1.4", wkt=w, x0=e, y0=n)
-    assert run_tool(p, tmp_path / "o", "--source-crs", "25832") == 1
+    assert run_tool(p, tmp_path / "o", "--target-crs", "25832") == 1
+    assert "datum shift (TOWGS84)" in capsys.readouterr().err
 
 
 # review 8 ------------------------------------------------------------------------------------
@@ -459,12 +460,13 @@ def test_nad27_at_a_zone_boundary_keeps_the_130_zone(tmp_path):
     assert json.load(open(out / "a.json"))["crs"]["epsg"] == 26700 + zone
 
 
-def test_raw_ecef_tiles_in_collection_with_a_source_crs_stop(tmp_path):
+def test_raw_ecef_tiles_in_collection_with_a_source_crs_stop(tmp_path, capsys):
     X, Y, Z = pyproj.Transformer.from_crs(4979, 4978, always_xy=True).transform(7.85, 47.99, 300.0)
     d = tmp_path / "tiles"
     d.mkdir()
     make_las(d / "a.las", pf=6, version="1.4", wkt=pyproj.CRS.from_epsg(4978).to_wkt("WKT1_GDAL"), x0=X, y0=Y, z0=Z)
-    assert run_tool(d, tmp_path / "c", "--source-crs", "32632", method="collection") == 1
+    assert run_tool(d, tmp_path / "c", "--source-crs", "4978", method="collection") == 1
+    assert "Earth-centred tiles" in capsys.readouterr().err
 
 
 def test_spaced_citation_still_gets_the_unit_checks(tmp_path):
@@ -482,12 +484,13 @@ def test_unit_keys_without_a_horizontal_crs_stop(tmp_path):
     assert run_tool(p, tmp_path / "o", "--source-crs", "2272") == 1
 
 
-def test_meter_wkt_with_a_spaced_datum_shift_stops(tmp_path):
+def test_meter_wkt_with_a_spaced_datum_shift_stops(tmp_path, capsys):
     w = pyproj.CRS(5677).to_wkt("WKT1_GDAL").replace('AUTHORITY["EPSG","6314"]]', 'TOWGS84 [100,200,300,0,0,0,0],AUTHORITY["EPSG","6314"]]', 1)
     w = w.replace('UNIT["degree",0.0174532925199433,AUTHORITY["EPSG","9122"]]', 'UNIT["Meter",1]', 1)
     e, n = pyproj.Transformer.from_crs(25832, 31467, always_xy=True).transform(413000, 5318000)
     p = make_las(tmp_path / "a.las", pf=6, version="1.4", wkt=w, x0=e, y0=n)
-    assert run_tool(p, tmp_path / "o", "--source-crs", "25832") == 1
+    assert run_tool(p, tmp_path / "o", "--target-crs", "25832") == 1
+    assert "datum shift (TOWGS84)" in capsys.readouterr().err
 
 
 
@@ -520,12 +523,13 @@ def test_stale_horizontal_with_declared_metre_heights_stops(tmp_path):
     assert run_tool(p, tmp_path / "o", "--source-crs", "2272") == 1
 
 
-def test_meter_wkt_with_a_parenthesised_datum_shift_stops(tmp_path):
+def test_meter_wkt_with_a_parenthesised_datum_shift_stops(tmp_path, capsys):
     w = pyproj.CRS(5677).to_wkt("WKT1_GDAL").replace('AUTHORITY["EPSG","6314"]]', 'TOWGS84(100,200,300,0,0,0,0),AUTHORITY["EPSG","6314"]]', 1)
     w = w.replace('UNIT["degree",0.0174532925199433,AUTHORITY["EPSG","9122"]]', 'UNIT["Meter",1]', 1)
     e, n = pyproj.Transformer.from_crs(25832, 31467, always_xy=True).transform(413000, 5318000)
     p = make_las(tmp_path / "a.las", pf=6, version="1.4", wkt=w, x0=e, y0=n)
-    assert run_tool(p, tmp_path / "o", "--source-crs", "25832") == 1
+    assert run_tool(p, tmp_path / "o", "--target-crs", "25832") == 1
+    assert "datum shift (TOWGS84)" in capsys.readouterr().err
 
 
 def test_every_output_with_a_source_crs_has_metric_heights(tmp_path):
@@ -573,8 +577,20 @@ def test_relabel_to_geokeys_horizontal_with_a_wkt_feet_height_ends_metric(tmp_pa
 
 
 def test_stale_horizontal_declared_heights_against_a_given_feet_system_stop(tmp_path):
-    for i, (keys, given) in enumerate((([(3072, 0, 1, 26918), (4099, 0, 1, 9001)], "8774"),
-                                       ([(3072, 0, 1, 26918), (4096, 0, 1, 5703)], "2272"))):
-        p = make_las(tmp_path / f"a{i}.las", epsg=None, x0=2690000, y0=235000, z0=100, extent=100,
-                     vlrs=(laspy.VLR("LASF_Projection", 34735, "", geokeys((1024, 0, 1, 1), *keys)),))
-        assert run_tool(p, tmp_path / f"o{i}", "--source-crs", given) == 1, given
+    keys = [(3072, 0, 1, 26918), (4099, 0, 1, 9001)]
+    p = make_las(tmp_path / "a0.las", epsg=None, x0=2690000, y0=235000, z0=100, extent=100,
+                 vlrs=(laspy.VLR("LASF_Projection", 34735, "", geokeys((1024, 0, 1, 1), *keys)),))
+    assert run_tool(p, tmp_path / "o0", "--source-crs", "8774") == 1
+
+
+def test_stale_horizontal_keeps_its_metre_height_system_with_a_feet_source(tmp_path):
+    # GeoKeys: stale 26918 + NAVD88 height (m); points in Pennsylvania South feet. The height system the
+    # file names stays (Codex review 11.3): Z stays metres, labelled NAVD88 height (5703), never rescaled.
+    keys = [(3072, 0, 1, 26918), (4096, 0, 1, 5703)]
+    p = make_las(tmp_path / "a1.las", epsg=None, x0=2690000, y0=235000, z0=100, extent=100,
+                 vlrs=(laspy.VLR("LASF_Projection", 34735, "", geokeys((1024, 0, 1, 1), *keys)),))
+    assert run_tool(p, tmp_path / "o1", "--source-crs", "2272") == 0
+    a, b = laspy.read(p), laspy.read(tmp_path / "o1" / "a1.laz")
+    np.testing.assert_allclose(np.asarray(b.z), np.asarray(a.z), atol=0.002)
+    v = b.header.parse_crs().sub_crs_list[1]
+    assert v.to_epsg() == 5703 and v.axis_info[0].unit_conversion_factor == 1.0

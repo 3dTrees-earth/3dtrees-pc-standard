@@ -73,8 +73,9 @@ def run_single(f: str, output_folder: str, min_density: int, log: RLogger,
         from . import crsread as _cr
         # validate the source CRS text before anything is written; whether it fits the data, or is
         # reprojected into from the file's CRS, is decided once the file CRS is read
+        _loc = bool(source_crs and source_crs.strip().lower() == "local")
         for what, val in (("source", source_crs), ("target", target_crs)):
-            if val:
+            if val and not (_loc and what == "target"):  # local: the target is not applied
                 try:
                     _cr.parse_source_crs(val)
                 except ValueError as e:
@@ -168,12 +169,21 @@ def decide_crs(hdr, source_crs, log=None, target_crs=None):
     Raises Rejected. Called once before any existing output is touched (log=None) and in the run."""
     from . import crsread
     from .validate import Rejected
-    crs_info = crsread.read_crs(hdr)  # 1.3.0 CRS reader
     explicit = bool(source_crs or target_crs)
     is_local = bool(source_crs and source_crs.strip().lower() == "local")
+    if is_local:
+        # --source-crs local never stops: the file's CRS records are not used, so a broken one
+        # (e.g. text in GeoKey 3072) must not end the run
+        try:
+            crs_info = crsread.read_crs(hdr)
+        except Exception:  # noqa: BLE001
+            crs_info = None
+    else:
+        crs_info = crsread.read_crs(hdr)  # 1.3.0 CRS reader
     if explicit and not is_local:
         crs_info = crsread.check_geokeys_with_source(hdr, crs_info)
     crs_problems: list = []
+    stale = None
     declared_h = crs_info.height_unit if crs_info is not None else None
     if crs_info is not None:
         from . import plausible
@@ -194,8 +204,14 @@ def decide_crs(hdr, source_crs, log=None, target_crs=None):
             for p in crs_problems:
                 if log is not None:
                     log.warn(f"CRS {crs_info.name} not usable: {p}")
+            # the horizontal label is stale, but the height system it names is still evidence of
+            # what Z is: a --source-crs relabel keeps it (Codex review 11.3)
+            stale = crs_info if (source_crs and not is_local) else None
             crs_info = None
-    crs_info, crs_notes = crsread.resolve(crs_info, source_crs, hdr.mins, hdr.maxs, target_value=target_crs)
+    else:
+        stale = None
+    crs_info, crs_notes = crsread.resolve(crs_info, source_crs, hdr.mins, hdr.maxs, target_value=target_crs,
+                                          stale_info=stale)
     out_v = crsread.vertical_of(crs_info) if crs_info is not None else None
     if declared_h is not None and out_v is not None and \
             abs(out_v.axis_info[0].unit_conversion_factor - declared_h) > 1e-9:

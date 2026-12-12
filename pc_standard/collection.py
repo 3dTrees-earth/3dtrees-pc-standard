@@ -251,6 +251,10 @@ def run_collection(f: str, output_folder: str, approx_lon, approx_lat, res: Reso
     if target_crs and _src_local:
         # local coordinates have no target: the target is not applied (owner rule, 12 Dec 2026)
         (log.warn if log is not None else print)("The target CRS is not applied: the source CRS is local coordinates.")
+    elif target_crs and local and not geo_:
+        from .validate import Rejected as _Rj
+        raise _Rj(f"The target CRS {target_crs} is given, but every tile has local coordinates ({', '.join(local)}); "
+                  "give --source-crs local to keep them local, or standardize them with a source CRS first.")
     elif target_crs and geo_:
         from . import crsread as _cr
         from .validate import Rejected as _Rj
@@ -262,6 +266,7 @@ def run_collection(f: str, output_folder: str, approx_lon, approx_lat, res: Reso
             raise _Rj("The target CRS cannot be local coordinates.")
         if _t is not None:
             _cr.check_target_metric(_t)
+            _t = _cr.check_supported(_t, "target CRS")
             th = _cr._base(_t.exact or _t.horizontal)
             off = [nm for nm, c in geo_ if c.pj is None or not _cr.same_horizontal(_cr._base(c.pj.sub_crs_list[0] if c.pj.is_compound else c.pj), th)]
             if off:

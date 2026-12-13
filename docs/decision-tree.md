@@ -162,7 +162,9 @@ The statistics of `after_standardization` are computed in this pass, on the writ
 2. For each file: input checks (step 1, the message names the file); CRS as in steps 3–5; statistics with counting tables; exact hull.
 3. **Gate** (meant to run on the standardized outputs):
    - Local and georeferenced files mixed → error "Local and georeferenced tiles are mixed (local: …; georeferenced: …)."
-   - CRSs not equal by PROJ (`CRS.equals`, axis order ignored) → error "The tiles do not share one CRS: a (EPSG:…), b (EPSG:…)."
+   - Horizontal CRSs unequal by PROJ (`CRS.equals`, axis order ignored) → error "The tiles do not share one CRS: a (EPSG:…), b (EPSG:…)."
+   - All tiles georeferenced, with or without flags → compare height systems. Every tile must use the same height datum and unit with an upward axis, or all must omit the height system. A mismatch or depth axis → error naming the tiles. Without `--target-crs`, matching heights in feet pass.
+   - With `--target-crs`, declared heights must be upward metres. If the target names a height datum, every tile must have that datum, even if the target names it in feet.
    - A file more than 100 m from every other file (lon/lat collections measured in UTM) → warning "NAME is D m from every other tile."
    - One- and two-point tiles give point/line hulls.
 4. `collection_summary.json` is always written: the 1.2.1 keys plus `collection.gate`, exact collection statistics in `global_attribute_stats`, `tool_version` and `resources`. If the gate has errors, the run then stops with exit 1 and the error text.

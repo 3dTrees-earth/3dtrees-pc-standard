@@ -1,6 +1,9 @@
 """Fix 9 (3DT-2273, 3DT-1737): collection gate on the standardized outputs."""
 import json
 
+import pyproj
+import pytest
+
 from conftest import make_las, run_tool
 
 
@@ -56,3 +59,60 @@ def test_one_point_tile(tmp_path):
     out = tmp_path / "o"
     assert run_tool(std, out, method="collection") == 0
     assert summary(out)["n_tiles"] == 2
+
+
+def wkt_tiles(tmp_path, *codes):
+    tiles = tmp_path / "tiles"
+    tiles.mkdir()
+    for i, code in enumerate(codes):
+        x, y = (486300, 4422200) if code.startswith("26918") else (413000, 5318000)
+        make_las(tiles / f"t{i}.las", pf=6, version="1.4", n=40, x0=x + 20 * i, y0=y,
+                 wkt=pyproj.CRS(f"EPSG:{code}").to_wkt("WKT1_GDAL"))
+    return tiles
+
+
+@pytest.mark.parametrize("first, second", [
+    ("26918+5703", "26918+6360"),  # same datum, metres and US feet
+    ("26918+5703", "26918+5714"),  # different datums, both metres
+])
+def test_gate_rejects_different_height_systems_without_flags(tmp_path, capsys, first, second):
+    tiles = wkt_tiles(tmp_path, first, second)
+    out = tmp_path / "o"
+    assert run_tool(tiles, out, method="collection") == 1
+    err = capsys.readouterr().err
+    assert "height system" in err and "t0.las" in err and "t1.las" in err
+    assert summary(out)["gate"]["passed"] is False
+
+
+@pytest.mark.parametrize("flags", [(), ("--source-crs", "25832")])
+def test_gate_names_tiles_with_and_without_a_height_system(tmp_path, flags):
+    tiles = wkt_tiles(tmp_path, "25832", "25832+7837", "25832")
+    out = tmp_path / "o"
+    assert run_tool(tiles, out, *flags, method="collection") == 1
+    error, = summary(out)["gate"]["errors"]
+    assert "height system" in error and "t1.las" in error
+    assert "t0.las" in error and "t2.las" in error
+
+
+@pytest.mark.parametrize("first", ["26918+5703", "26918+6357"])
+def test_gate_rejects_depth_even_when_all_tiles_agree(tmp_path, capsys, first):
+    tiles = wkt_tiles(tmp_path, first, "26918+6357")
+    assert run_tool(tiles, tmp_path / "o", method="collection") == 1
+    err = capsys.readouterr().err
+    assert "not upward" in err and "t1.las" in err
+
+
+def test_gate_accepts_shared_feet_heights_only_without_a_target(tmp_path):
+    tiles = wkt_tiles(tmp_path, "26918+6360", "26918+6360")
+    out = tmp_path / "o"
+    assert run_tool(tiles, out, method="collection") == 0
+    assert summary(out)["gate"]["passed"] is True
+    assert run_tool(tiles, tmp_path / "target", "--target-crs", "26918", method="collection") == 1
+
+
+def test_gate_requires_target_datum_in_metres_even_for_a_feet_target(tmp_path):
+    tiles = wkt_tiles(tmp_path, "26918+5703", "26918+5703")
+    assert run_tool(tiles, tmp_path / "navd88", "--target-crs", "EPSG:26918+6360", method="collection") == 0
+    out = tmp_path / "msl"
+    assert run_tool(tiles, out, "--target-crs", "EPSG:26918+5714", method="collection") == 1
+    assert "target's height system" in summary(out)["gate"]["errors"][0]

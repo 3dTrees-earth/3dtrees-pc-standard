@@ -131,10 +131,14 @@ Logical flags carry `count`, `nulls` and `distinct` only.
 
 ### Collection gate
 
-The gate is meant to run on the standardized outputs. It compares the tile CRSs with PROJ equality.
+The gate runs on the standardized outputs. It compares horizontal CRSs with PROJ and always checks height systems when all tiles are georeferenced.
 
-- **Fails** (exit 1, naming the files, summary still written) when the CRSs differ or local and georeferenced tiles are mixed.
+- **Fails** (exit 1, naming the files, summary still written) when horizontal CRSs differ, local and georeferenced tiles are mixed, or the height checks fail.
 - **Warns** when a tile is more than 100 m from every other tile.
+
+Either every tile must specify the same height datum and unit with an upward axis, or every tile must omit the height system. Depth axes always fail. Without `--target-crs`, tiles can share a height system in feet even when X and Y are in metres.
+
+With `--target-crs`, any declared heights must be in metres. If the target specifies a height datum, every tile must specify that datum.
 
 One- and two-point tiles are handled.
 

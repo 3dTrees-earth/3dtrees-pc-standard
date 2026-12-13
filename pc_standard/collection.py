@@ -162,10 +162,62 @@ def _base_geocentric(ci) -> bool:
     return bool(h is not None and h.is_geocentric)
 
 
+def _height_errors(heights, *, target=None, off_target=()) -> list[str]:
+    """Compare the georeferenced tiles' height systems, in metres when a target is set."""
+    from . import crsread
+
+    errors = []
+    bad = []
+    for name, vertical in heights:
+        if vertical is None:
+            continue
+        axis = vertical.axis_info[0]
+        upward = (axis.direction or "").lower() == "up"
+        unit_ok = target is None or abs(axis.unit_conversion_factor - 1.0) < 1e-9
+        if not (upward and unit_ok):
+            bad.append(name)
+    if bad:
+        if target is not None:
+            errors.append("Tiles whose heights are not upward metres (standardize them with --target-crs "
+                          f"first): {', '.join(bad)}.")
+        else:
+            errors.append(f"Tiles whose heights are not upward: {', '.join(bad)}.")
+
+    def matches(a, b, *, datum_only=False):
+        if a is None or b is None:
+            return a is b
+        if a.datum is None or b.datum is None or a.datum.name != b.datum.name:
+            return False
+        if datum_only:
+            return True
+        axis_a, axis_b = a.axis_info[0], b.axis_info[0]
+        return (abs(axis_a.unit_conversion_factor - axis_b.unit_conversion_factor) < 1e-9
+                and (axis_a.direction or "").lower() == (axis_b.direction or "").lower())
+
+    tv = crsread.vertical_of(target) if target is not None else None
+    if tv is not None:
+        # The single-file step writes metres even when the target names heights in feet.
+        excluded = set(off_target).union(bad)
+        different = [name for name, v in heights if name not in excluded and not matches(v, tv, datum_only=True)]
+        if different:
+            errors.append(f"Tiles without the target's height system {tv.name}: {', '.join(different)}.")
+    elif not off_target:
+        ref_name, ref = heights[0]
+        different = [name for name, v in heights[1:] if not matches(v, ref)]
+        if different and target is None:
+            details = ", ".join(f"{name} ({v.name if v is not None else 'none'})" for name, v in heights)
+            errors.append(f"The tiles do not share one height system: {details}.")
+        elif different:
+            errors.append(f"The tiles do not share one height system ({ref_name}: "
+                          f"{ref.name if ref is not None else 'none'}; differing: {', '.join(different)}).")
+    return errors
+
+
 def run_collection(f: str, output_folder: str, approx_lon, approx_lat, res: Resources,
                    source_crs: str | None = None, log=None, target_crs: str | None = None) -> None:
     files = list_las_files(f)
     files_info = []
+    heights = []
     for i, file in enumerate(files, start=1):
         from .validate import Rejected, check_input
         try:
@@ -209,6 +261,8 @@ def run_collection(f: str, output_folder: str, approx_lon, approx_lat, res: Reso
         for n_ in _notes:  # log only (3DT-3544)
             (log.warn if log is not None else print)(f"{os.path.basename(file)}: {n_}")
         if _ci is not None:
+            # Keep the vertical CRS before selecting the horizontal part for geometry.
+            heights.append((os.path.basename(file), crsread.vertical_of(_ci)))
             _full = _ci.to_sf_crs()
             _ex = (_ci.exact or _ci.horizontal) if source_crs else _ci.horizontal
             if _ex is _ci.horizontal:
@@ -284,42 +338,9 @@ def run_collection(f: str, output_folder: str, approx_lon, approx_lat, res: Reso
             if off:
                 gate_errors.append(f"Tiles not in the target CRS {_cr.label(_t)}: {', '.join(off)} (run the single-file "
                                    "step with --target-crs first).")
-            # the height system is part of the target: a tile without it, or with another, is not in it
-            tv = _cr.vertical_of(_t)
-            def _v(c):
-                # c.pj is the horizontal part; the full CRS (with its height system) is in the WKT
-                try:
-                    import pyproj as _pp
-                    full = _pp.CRS.from_wkt(c.wkt)
-                except Exception:  # noqa: BLE001
-                    return None
-                return full.sub_crs_list[1] if full.is_compound else None
-            def _up_m(a):
-                return (a.axis_info[0].direction or "").lower() == "up" and \
-                    abs(a.axis_info[0].unit_conversion_factor - 1.0) < 1e-9
-            def _same_v(a, b):
-                if a is None or b is None:
-                    return a is None and b is None
-                return a.datum is not None and b.datum is not None and a.datum.name == b.datum.name and \
-                    abs(a.axis_info[0].unit_conversion_factor - b.axis_info[0].unit_conversion_factor) < 1e-9 and \
-                    (a.axis_info[0].direction or "").lower() == (b.axis_info[0].direction or "").lower()
-            bad_v = [nm for nm, c in geo_ if _v(c) is not None and not _up_m(_v(c))]
-            if bad_v:
-                gate_errors.append("Tiles whose heights are not upward metres (standardize them with --target-crs "
-                                   f"first): {', '.join(bad_v)}.")
-            if tv is not None:
-                # the tool writes metric heights: compare with the target's datum in metres
-                voff = [nm for nm, c in geo_ if nm not in off and nm not in bad_v and not (
-                        _v(c) is not None and _v(c).datum is not None
-                        and tv.datum is not None and _v(c).datum.name == tv.datum.name)]
-                if voff:
-                    gate_errors.append(f"Tiles without the target's height system {tv.name}: {', '.join(voff)}.")
-            elif not off:
-                vs = [(nm, _v(c)) for nm, c in geo_]
-                vdiff = [nm for nm, v in vs[1:] if not _same_v(v, vs[0][1])]
-                if vdiff:
-                    gate_errors.append(f"The tiles do not share one height system ({vs[0][0]}: "
-                                       f"{vs[0][1].name if vs[0][1] is not None else 'none'}; differing: {', '.join(vdiff)}).")
+            gate_errors.extend(_height_errors(heights, target=_t, off_target=off))
+    elif geo_ and not local:
+        gate_errors.extend(_height_errors(heights))
     homogeneous_crs = not gate_errors
 
     # 2) attribute names

@@ -23,7 +23,10 @@
     `--source-crs` relabel. `--source-crs local` also ignores broken CRS records and the target.
   - Collection: with `--target-crs` every tile must already be in that CRS (run the single-file step with
     `--target-crs` first); the collection step does not reproject.
-  - Neither flag: outputs are the same as 1.3.0, except the hull and density of converted inputs (below).
+  - With neither flag, single-file outputs are the same as 1.3.0, except the hull and density of converted inputs (below).
+- The collection gate now always compares height systems across georeferenced tiles. It rejects mixed
+  datums or units, missing height systems on only some tiles, and depth axes. Without `--target-crs`,
+  tiles can still share a height system in feet.
 - `--source-crs` accepts CRSs of the EPSG database only (an EPSG code or an equivalent WKT) in metres, feet or
   degrees, or Earth-centred, with an EPSG height system (upward axis); custom projections, km, grads, depth axes
   and another height datum than the file's stop with the reason (Kilian, 12 Dec 2026). Earlier outputs stay

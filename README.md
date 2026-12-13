@@ -26,8 +26,8 @@ PC_STANDARD_PROJ_DATA=/path/to/proj PC_STANDARD_GEODATA=geodata python -m pc_sta
 | `--dataset-path`, `--dataset_path` | input file (single file) or folder (collection) |
 | `--output-dir`, `--output_dir` | existing output folder |
 | `--method` | `single_file` (default) or `collection` |
-| `--source-crs` | CRS of the input coordinates: an EPSG code (`25832`, `EPSG:25832`), a WKT string, or `local` |
-| `--source-crs-origin` | `detected` (default): found by a preflight check, only used when the file names no usable CRS; `uploader`: confirmed by the uploader, overrides the file CRS |
+| `--source-crs` | per file: the CRS the coordinates ARE in (an EPSG code `25832`/`EPSG:25832`, a WKT string, or `local`); relabels, never reprojects (degrees/feet/ECEF still go to UTM metres as without the flag) |
+| `--target-crs` | per dataset: the CRS to deliver in (EPSG code or WKT); files in another CRS are reprojected into it |
 | `--min-density` | point density warning threshold in points/m² (default 10) |
 | `--approx-location "(lon, lat)"`, `--approx-lon/--approx-lat` | collection centroid supplied by the user (WGS 84) |
 
@@ -63,11 +63,14 @@ The full list of branches and messages is in [`docs/decision-tree.md`](docs/deci
 
    EPSG codes are identified with `min_confidence = 25`.
 3. **Check that the CRS fits the data.** The header-bounds centre and corners must lie in the CRS area of use (+2°) and on land (Natural Earth 10 m land or minor islands). Degrees and Earth-centred coordinates must have plausible ranges. A CRS that fails is not used, and the reasons are recorded.
-4. **Apply `--source-crs`.**
-   - A valid file CRS wins over a detected source CRS.
-   - An uploader-confirmed source CRS overrides the file CRS; the override is recorded.
-   - A detected source CRS only fills a gap.
-   - A source CRS that fails the check in step 3 stops the run.
+4. **Apply `--source-crs`, then `--target-crs`.**
+   - `--source-crs` relabels: the given CRS replaces the file's CRS label; the coordinates are not reprojected into another CRS (degrees, feet and Earth-centred coordinates still go to UTM metres as in step 6, feet heights to metres; X/Y keep their scale when only Z changes). It stops when the coordinates cannot be in it (wrong units, outside its area of use, at sea) or when it names another height datum than the file's.
+   - `--source-crs local` never stops and never moves points: the file's CRS is dropped and a `LOCAL_CS` is written (also for numbers that look like degrees or Earth-centred). A `--target-crs` is then not applied.
+   - `--target-crs` reprojects: when the CRS after relabelling differs, the points are reprojected from it, as written (a real TOWGS84 datum shift is used, a weak EPSG guess is not), into the target (`conversion.kind = reproject`, `crs.reprojected_from`, `crs.source = target_crs`). The height system stays (in metres); a target height system of the same datum in other units converts Z; ellipsoidal heights of Earth-centred or 3D geographic files stay ellipsoidal. Data outside the target's area of use (+2°, checked on the points read) stop. The target must be a projected CRS in metres (one CRS for the whole dataset); degrees, feet or Earth-centred targets stop. A file with no usable CRS and no `--source-crs` stops: it cannot be reprojected.
+   - A target with a height system needs the file's own height system (or one given with `--source-crs`); a 3D projected target stops; depth axes are never relabelled as heights. A stale horizontal label keeps its height system as evidence for a relabel. With both flags the points read must fit the source's and the target's area of use.
+   - With either flag every output is metric: a height system in feet becomes the same height datum in metres (Z converted).
+   - Supported for both flags (and for a file CRS that is reprojected): CRSs of the EPSG database (an EPSG code, or a WKT that means the same) in metres, feet or degrees, or Earth-centred, optionally with an EPSG height system with an upward axis in metres or feet. Anything else stops with the reason: custom projections, other units (km, grads), depth axes, 3D or Earth-centred definitions with a datum shift, a 3D CRS whose height unit differs from its map unit, and a height datum other than the file's (a geoid model would be needed). A height-only or engineering CRS stops; `--target-crs local` stops.
+   - Earlier outputs are kept until the new ones are complete; a run that stops leaves them unchanged. All of this is decided before existing outputs are touched. The collection step does not reproject: with `--target-crs` every tile must already be in it.
 5. **No usable CRS:** the coordinates are kept and an explicit `LOCAL_CS` in metres is written; the hull GeoJSON is in local coordinates. Earth-centred coordinates with nothing naming their CRS stop the run and ask for `--source-crs`.
 6. **Convert to UTM:**
    - geographic degrees, Earth-centred coordinates and projected CRSs in feet go to the UTM zone of the data centre;
@@ -88,9 +91,9 @@ The full list of branches and messages is in [`docs/decision-tree.md`](docs/deci
 **`NAME.json`**:
 - `before_standardization` / `after_standardization` (the 1.2.1 keys): `bbox`, `point_count`, `crs` (JSON text with `input` and `wkt`), `dimensions` (per attribute), `standardized`. The "after" statistics describe the written file.
 - `tool_version`: `"1.3.0"`.
-- `crs`: `source` (`file_wkt` | `file_geokeys` | `file_citation` | `source_crs_detected` | `source_crs_uploader` | `local`), `kind`, `epsg`, `name`, `wkt`, `repairs`.
+- `crs`: `source` (`file_wkt` | `file_geokeys` | `file_citation` | `source_crs` | `target_crs` | `local`), `kind`, `epsg`, `name`, `wkt`, `repairs`; `reprojected_from` when the points were reprojected into the target CRS.
 - `repairs`: every repair, conversion, dropped record and clamp, as sentences.
-- `conversion`: `source_crs`, `target_crs`, `target_epsg`, `kind`, `method` (`{}` when there was no conversion).
+- `conversion`: `source_crs`, `target_crs`, `target_epsg`, `kind` (`geographic` | `geocentric` | `feet` | `reproject`), `method` (`{}` when there was no conversion).
 - `resources` (`cores`, `memory_mb`) and `steps`: per step `wall_s`, `busy_cores`, `peak_rss_mb`.
 
 **`NAME.log.jsonl`**: logger JSON lines (1.2.1 layout).

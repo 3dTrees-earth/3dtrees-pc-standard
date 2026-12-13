@@ -50,13 +50,13 @@ def _ll_points(crs, mins, maxs):
     return np.asarray(lon, dtype=float), np.asarray(lat, dtype=float)
 
 
-def check(crs, mins, maxs) -> list[str]:
+def check(crs, mins, maxs, ll=None, circular=False) -> list[str]:
     """Empty list = plausible; otherwise one sentence per failed test."""
-    hard, soft = classify(crs, mins, maxs)
+    hard, soft = classify(crs, mins, maxs, ll, circular)
     return hard + soft
 
 
-def classify(crs, mins, maxs) -> tuple[list[str], list[str]]:
+def classify(crs, mins, maxs, ll=None, circular=False) -> tuple[list[str], list[str]]:
     """(hard, soft) reasons why the CRS does not fit the header bounds; both empty = plausible."""
     if crs is None:
         return ["No CRS."], []
@@ -76,7 +76,7 @@ def classify(crs, mins, maxs) -> tuple[list[str], list[str]]:
             return ([f"The coordinates lie {r / 1000:.0f} km from the Earth's centre, not near its surface, "
                     f"but {crs.name} is Earth-centred."], [])
     try:
-        lon, lat = _ll_points(crs, mins, maxs)
+        lon, lat = _ll_points(crs, mins, maxs) if ll is None else ll(crs, mins, maxs)
     except Exception as e:  # noqa: BLE001
         return ([f"The header bounds cannot be transformed from {crs.name} to WGS 84 ({e})."], [])
     if not (np.all(np.isfinite(lon)) and np.all(np.isfinite(lat))
@@ -85,7 +85,12 @@ def classify(crs, mins, maxs) -> tuple[list[str], list[str]]:
     aou = crs.area_of_use
     if aou is not None:
         w, s, e, n = aou.west - MARGIN_DEG, aou.south - MARGIN_DEG, aou.east + MARGIN_DEG, aou.north + MARGIN_DEG
-        if aou.west <= aou.east:
+        if circular:
+            # on the circle: a margin across +-180 degrees wraps (used with --source-crs)
+            span = (aou.east - aou.west) % 360.0 or (360.0 if aou.east != aou.west else 0.0)
+            full = span + 2 * MARGIN_DEG
+            inside_lon = np.ones_like(lon, dtype=bool) if full >= 360.0 else (((lon - w) % 360.0) <= full)
+        elif aou.west <= aou.east:
             inside_lon = (lon >= w) & (lon <= e)
         else:  # crosses the antimeridian
             inside_lon = (lon >= w) | (lon <= e)

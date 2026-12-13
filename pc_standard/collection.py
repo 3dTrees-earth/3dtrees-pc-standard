@@ -156,8 +156,14 @@ def is_valid_wgs84_point(lon, lat) -> bool:
     return math.isfinite(lon) and math.isfinite(lat) and -180 <= lon <= 180 and -90 <= lat <= 90
 
 
+def _base_geocentric(ci) -> bool:
+    h = ci.exact or ci.horizontal
+    h = h.source_crs if h is not None and h.is_bound else h
+    return bool(h is not None and h.is_geocentric)
+
+
 def run_collection(f: str, output_folder: str, approx_lon, approx_lat, res: Resources,
-                   source_crs: str | None = None, log=None) -> None:
+                   source_crs: str | None = None, log=None, target_crs: str | None = None) -> None:
     files = list_las_files(f)
     files_info = []
     for i, file in enumerate(files, start=1):
@@ -168,21 +174,48 @@ def run_collection(f: str, output_folder: str, approx_lon, approx_lat, res: Reso
             raise Rejected(f"{os.path.basename(file)}: {e}") from e
         layout = column_layout(hdr)
         from . import crsread
-        _ci = crsread.read_crs(hdr)
+        _is_loc = bool(source_crs and source_crs.strip().lower() == "local")
+        if _is_loc:
+            try:  # local never stops on broken CRS records (they are not used)
+                _ci = crsread.read_crs(hdr)
+            except Exception:  # noqa: BLE001
+                _ci = None
+        else:
+            _ci = crsread.read_crs(hdr)
+        # with a target the tiles must ALREADY be in it: the source is not applied before the gate
+        _src = source_crs if (_is_loc or not target_crs) else None
+        if (source_crs or target_crs) and not _is_loc:
+            _ci = crsread.check_geokeys_with_source(hdr, _ci)
         if _ci is not None:
             from . import plausible
             # A 1.3.0 single-file output already passed this test, or carries the CRS a person
             # gave with --source-crs, which the collection step may not receive (Galaxy
             # wrapper). Only hard reasons (the data cannot be in this CRS) drop it here.
-            hard, soft = plausible.classify(_ci.horizontal, hdr.mins, hdr.maxs)
+            if source_crs or target_crs:
+                hard, soft = plausible.classify(_ci.exact or _ci.horizontal, hdr.mins, hdr.maxs,
+                                                ll=crsread.wgs84_points, circular=True)
+            else:  # 1.3.0 behaviour, unchanged
+                hard, soft = plausible.classify(_ci.horizontal, hdr.mins, hdr.maxs)
             if hard or (soft and not _is_std130_output(hdr)):
                 _ci = None
-        _ci, _notes = crsread.resolve(_ci, source_crs, hdr.mins, hdr.maxs)
+        if source_crs and _src is None:
+            (log.warn if log is not None else print)(
+                f"{os.path.basename(file)}: the source CRS is not applied with a target CRS; the tiles are checked as written.")
+        _ci, _notes = crsread.resolve(_ci, _src, hdr.mins, hdr.maxs)
+        if source_crs and _ci is not None and _base_geocentric(_ci):
+            from .validate import Rejected as _Rj
+            raise _Rj(f"{os.path.basename(file)}: Earth-centred tiles are not summarised directly; run the "
+                      "single-file step first (it converts them to UTM).")
         for n_ in _notes:  # log only (3DT-3544)
             (log.warn if log is not None else print)(f"{os.path.basename(file)}: {n_}")
         if _ci is not None:
             _full = _ci.to_sf_crs()
-            crs = geo.Crs(_full.input, _full.wkt, _full.epsg, _ci.horizontal)
+            _ex = (_ci.exact or _ci.horizontal) if source_crs else _ci.horizontal
+            if _ex is _ci.horizontal:
+                crs = geo.Crs(_full.input, _full.wkt, _full.epsg, _ci.horizontal)
+            else:
+                # the exact definition (custom projection, real datum shift), not a near-match EPSG code
+                crs = geo.Crs(_ex.name, _ex.to_wkt("WKT2_2019", pretty=True), None, _ex)
         else:
             crs = geo.NA_CRS
         stats = StatsSet(layout, hdr.point_count)
@@ -226,6 +259,67 @@ def run_collection(f: str, output_folder: str, approx_lon, approx_lat, res: Reso
             gate_errors.append("The tiles do not share one CRS: " + ", ".join(
                 f"{nm} ({c.input if c.epsg is None else 'EPSG:' + str(c.epsg)})" for nm, c in [(ref_nm, ref)] + differ)
                 + ".")
+    _src_local = bool(source_crs and source_crs.strip().lower() == "local")
+    if target_crs and _src_local:
+        # local coordinates have no target: the target is not applied (owner rule, 12 Dec 2026)
+        (log.warn if log is not None else print)("The target CRS is not applied: the source CRS is local coordinates.")
+    elif target_crs and local and not geo_:
+        from .validate import Rejected as _Rj
+        raise _Rj(f"The target CRS {target_crs} is given, but every tile has local coordinates ({', '.join(local)}); "
+                  "give --source-crs local to keep them local, or standardize them with a source CRS first.")
+    elif target_crs and geo_:
+        from . import crsread as _cr
+        from .validate import Rejected as _Rj
+        try:
+            _t, _tl = _cr.parse_source_crs(target_crs)
+        except ValueError as e:
+            raise _Rj(f"Could not read the target CRS '{target_crs}': {e}")
+        if _tl:
+            raise _Rj("The target CRS cannot be local coordinates.")
+        if _t is not None:
+            _cr.check_target_metric(_t)
+            _t = _cr.check_supported(_t, "target CRS")
+            th = _cr._base(_t.exact or _t.horizontal)
+            off = [nm for nm, c in geo_ if c.pj is None or not _cr.same_horizontal(_cr._base(c.pj.sub_crs_list[0] if c.pj.is_compound else c.pj), th)]
+            if off:
+                gate_errors.append(f"Tiles not in the target CRS {_cr.label(_t)}: {', '.join(off)} (run the single-file "
+                                   "step with --target-crs first).")
+            # the height system is part of the target: a tile without it, or with another, is not in it
+            tv = _cr.vertical_of(_t)
+            def _v(c):
+                # c.pj is the horizontal part; the full CRS (with its height system) is in the WKT
+                try:
+                    import pyproj as _pp
+                    full = _pp.CRS.from_wkt(c.wkt)
+                except Exception:  # noqa: BLE001
+                    return None
+                return full.sub_crs_list[1] if full.is_compound else None
+            def _up_m(a):
+                return (a.axis_info[0].direction or "").lower() == "up" and \
+                    abs(a.axis_info[0].unit_conversion_factor - 1.0) < 1e-9
+            def _same_v(a, b):
+                if a is None or b is None:
+                    return a is None and b is None
+                return a.datum is not None and b.datum is not None and a.datum.name == b.datum.name and \
+                    abs(a.axis_info[0].unit_conversion_factor - b.axis_info[0].unit_conversion_factor) < 1e-9 and \
+                    (a.axis_info[0].direction or "").lower() == (b.axis_info[0].direction or "").lower()
+            bad_v = [nm for nm, c in geo_ if _v(c) is not None and not _up_m(_v(c))]
+            if bad_v:
+                gate_errors.append("Tiles whose heights are not upward metres (standardize them with --target-crs "
+                                   f"first): {', '.join(bad_v)}.")
+            if tv is not None:
+                # the tool writes metric heights: compare with the target's datum in metres
+                voff = [nm for nm, c in geo_ if nm not in off and nm not in bad_v and not (
+                        _v(c) is not None and _v(c).datum is not None
+                        and tv.datum is not None and _v(c).datum.name == tv.datum.name)]
+                if voff:
+                    gate_errors.append(f"Tiles without the target's height system {tv.name}: {', '.join(voff)}.")
+            elif not off:
+                vs = [(nm, _v(c)) for nm, c in geo_]
+                vdiff = [nm for nm, v in vs[1:] if not _same_v(v, vs[0][1])]
+                if vdiff:
+                    gate_errors.append(f"The tiles do not share one height system ({vs[0][0]}: "
+                                       f"{vs[0][1].name if vs[0][1] is not None else 'none'}; differing: {', '.join(vdiff)}).")
     homogeneous_crs = not gate_errors
 
     # 2) attribute names

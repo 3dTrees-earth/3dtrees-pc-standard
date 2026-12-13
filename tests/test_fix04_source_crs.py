@@ -24,13 +24,14 @@ def test_fills_gap(tmp_path):
     assert "Used the source CRS" in log_of(out)
 
 
-def test_overrides_valid_file_crs(tmp_path):
-    # a given source CRS always wins (3DT-3544); file says 32632, the person says 25832
+def test_differing_valid_file_crs_is_reprojected(tmp_path):
+    # a given source CRS always wins (3DT-3544); a usable file CRS that differs is reprojected into
+    # it (Kilian, 11 Dec 2026): file says 32632, the person says 25832
     p = make_las(tmp_path / "a.las", epsg=32632)
     out = tmp_path / "o"
-    assert run_tool(p, out, "--source-crs", "25832") == 0
+    assert run_tool(p, out, "--target-crs", "25832") == 0
     assert "EPSG:25832" in crs_of(out)
-    assert "overrides the file CRS" in log_of(out)
+    assert "CRS EPSG:32632 differs from the target CRS EPSG:25832: reprojected to EPSG:25832" in log_of(out)
 
 
 def test_notes_stay_out_of_the_json(tmp_path):
@@ -81,5 +82,5 @@ def test_uploader_local_overrides_file_crs(tmp_path):
     p = make_las(tmp_path / "a.las", epsg=25832)
     out = tmp_path / "o"
     assert run_tool(p, out, "--source-crs", "local") == 0
-    assert "overrides the file CRS" in log_of(out)
+    assert "Used the source CRS (local coordinates)" in log_of(out)
     assert not (out / "a_convex_hull_wgs84.GeoJSON").exists()

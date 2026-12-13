@@ -7,7 +7,7 @@ stderr for stops, log/`repairs` entries otherwise). Use this list to draw the fi
 ## 0. Options (`cli.main`)
 
 - Bad option values stop with argparse's message (exit 1).
-  This covers `--source-crs-origin` other than `detected`/`uploader`, `--approx-location` without two numbers, and `--approx-location` together with `--approx-lon/--approx-lat`.
+  This covers `--approx-location` without two numbers, and `--approx-location` together with `--approx-lon/--approx-lat`.
 - Cores = `GALAXY_SLOTS`; else the cgroup CPU quota; else min(8, the CPUs the process may use). Memory = `GALAXY_MEMORY_MB`; else the cgroup limit; else 8192 MB.
 
 ## 1. Input checks (`validate.check_input`) — STOP, nothing written
@@ -28,9 +28,9 @@ stderr for stops, log/`repairs` entries otherwise). Use this list to draw the fi
 
 Odd but valid scale factors (0.002, 0.0003, 1e-8) pass.
 
-## 2. Source CRS option check (`crsread.resolve`, before anything is written)
+## 2. Source and target CRS option check (`crsread.resolve`, before anything is written)
 
-If `--source-crs` is given:
+If `--source-crs` or `--target-crs` is given:
 
 - **Cannot be parsed** → STOP: The source CRS "…" cannot be used: it is neither an EPSG code, nor WKT, nor "local".
 - **Fails the plausibility test (step 4)** → STOP: The {detected|uploader} source CRS NAME does not fit the data: REASON.
@@ -67,14 +67,29 @@ The first failing test returns a reason. A failure is logged as "CRS NAME not us
 | centre or a corner outside the area of use + 2° | The data (centre lon, lat) lie outside the area of use of NAME (AREA). |
 | neither the centre nor a corner on Natural Earth land or minor islands | Neither the centre (…) nor a corner of the data lies on land. |
 
-## 5. Combine with `--source-crs` (`crsread.resolve`)
+## 5. Combine with `--source-crs` and `--target-crs` (`crsread.resolve`)
 
-| origin | file CRS usable | result | note (`repairs`) |
+First `--source-crs` (relabel, per file):
+
+| file CRS | given source CRS | result | log note |
 |---|---|---|---|
-| uploader | yes | source CRS (or local) | The uploader-confirmed source CRS (…) overrides the file CRS … |
-| uploader | no | source CRS (or local) | Used the uploader-confirmed source CRS (…). |
-| detected | yes | file CRS | The detected source CRS (…) was ignored: the file CRS … is valid. |
-| detected | no | source CRS; `local` → none | Used the detected source CRS …; the file names no usable CRS. / The detected source CRS says the coordinates are local. |
+| any | `local` | local coordinates, points unchanged, never stops | Used the source CRS (local coordinates); the file's CRS, if any, is not used. |
+| none or not usable | any map CRS | source CRS labels the coordinates (area of use checked on header and points) | Used the source CRS (…); the file names no usable CRS. |
+| usable (same or different) | any map CRS | source CRS labels the coordinates; points not moved | The source CRS (…) replaces the file's CRS … (no reprojection). |
+| height system | other height datum (or file heights ellipsoidal) | stop: needs a geoid model | — |
+| any | height-only or engineering CRS | stop | — |
+
+Then `--target-crs` (reproject, per dataset), on the CRS after the first step:
+
+| CRS after step 1 | target | result | log note |
+|---|---|---|---|
+| local (`--source-crs local`) | any | target not applied, local coordinates | … the target CRS is not applied … |
+| none (no source given, file CRS missing or not usable) | any | stop: cannot reproject without a source | — |
+| same as the target (pyproj equivalence) | map CRS | points stay; feet heights become metres of the same datum | The data are already in the target CRS … |
+| differs | projected CRS in metres | reprojected (exact definition) into the target | CRS … differs from the target CRS …: reprojected to … |
+| any | `local`, height-only, engineering, geographic, Earth-centred or feet | stop | The target CRS … is …; give a projected CRS in metres … |
+
+Collection with `--target-crs`: every tile must already be in the target CRS, else STOP "Tiles not in the target CRS …: … (run the single-file step with --target-crs first)."; with `--source-crs local` the target is not applied.
 
 ## 6. Earth-centred without a CRS (`convert.looks_earth_centred`)
 

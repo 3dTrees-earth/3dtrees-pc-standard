@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import shutil
 import random
 
 import numpy as np
@@ -61,17 +62,25 @@ def _check_scale(s: float) -> bool:
 
 
 def run_single(f: str, output_folder: str, min_density: int, log: RLogger,
-               res: Resources, source_crs: str | None = None) -> None:
+               res: Resources, source_crs: str | None = None, target_crs: str | None = None) -> None:
     from .validate import Rejected, check_input
     from .resources import StepTimer
 
     timer = StepTimer()
     timer.start("check input")
     hdr0 = check_input(f)  # 1.3.0: reject unusable input before anything is written
-    if source_crs:
+    if source_crs or target_crs:
         from . import crsread as _cr
-        # validate the source CRS before anything is written
-        _cr.resolve(None, source_crs, hdr0.mins, hdr0.maxs)
+        # validate the source CRS text before anything is written; whether it fits the data, or is
+        # reprojected into from the file's CRS, is decided once the file CRS is read
+        _loc = bool(source_crs and source_crs.strip().lower() == "local")
+        for what, val in (("source", source_crs), ("target", target_crs)):
+            if val and not (_loc and what == "target"):  # local: the target is not applied
+                try:
+                    _cr.parse_source_crs(val)
+                except ValueError as e:
+                    raise Rejected(f"The {what} CRS \"{val[:60]}\" cannot be used: {e}.") from e
+        decide_crs(hdr0, source_crs, target_crs=target_crs)  # stops before any existing output is removed
     fname = os.path.basename(f)
     import re
     fname = re.sub(r"\.las$|\.laz$", "", fname, count=1)
@@ -79,31 +88,151 @@ def run_single(f: str, output_folder: str, min_density: int, log: RLogger,
     metadata_path = os.path.join(output_folder, fname + ".json")
     metadata_tmp_path = metadata_path + ".tmp"
     log.info(f"Logging to {log_path}")
-    if os.path.exists(log_path):
-        os.remove(log_path)
-        log.warn(f"Log {log_path} already existed and has been removed.")
-    if os.path.exists(metadata_path):
-        os.remove(metadata_path)
-        log.warn(f"Metadata {metadata_path} already existed and has been removed.")
-    if os.path.exists(metadata_tmp_path):
-        os.remove(metadata_tmp_path)
-        log.warn(f"Temporary metadata {metadata_tmp_path} already existed and has been removed.")
+    # Earlier outputs are set aside, not deleted: a run that stops puts them back (a rejected
+    # retry never destroys a good result); a finished run removes them. The new LAZ replaces the
+    # old one only at the very end, together with the metadata (see _run_single_body).
+    import tempfile
+    from .validate import Rejected as _Rejected
+    final_laz = os.path.join(output_folder, fname + ".laz")
+    hulls = [os.path.join(output_folder, fname + "_convex_hull_wgs84.GeoJSON"),
+             os.path.join(output_folder, fname + "_convex_hull_local.GeoJSON")]
+    ours = [log_path, metadata_path, metadata_tmp_path] + hulls
+    for p_ in ours + [final_laz]:
+        if os.path.isdir(p_) and not os.path.islink(p_):
+            raise _Rejected(f"The output path {p_} is a folder; remove or rename it first.")
+    aside = None
+    kept = []
+    stage = None
+
+    def _exists(path):
+        # only "not found" means absent; any other error stops before anything is moved
+        try:
+            os.lstat(path)
+            return True
+        except FileNotFoundError:
+            return False
+
+    def _restore():
+        for p_ in kept:
+            try:
+                os.replace(os.path.join(aside, os.path.basename(p_)), p_)  # over whatever the failed run left
+            except OSError:
+                pass  # the copy stays in the backup folder, which is then kept
+        if aside is not None:
+            try:
+                os.rmdir(aside)  # only when everything went back
+            except OSError:
+                pass
+    try:
+        for p_, msg in ((log_path, f"Log {log_path} already existed and has been removed."),
+                        (metadata_path, f"Metadata {metadata_path} already existed and has been removed."),
+                        (metadata_tmp_path, f"Temporary metadata {metadata_tmp_path} already existed and has been removed."),
+                        (hulls[0], None), (hulls[1], None)):
+            if _exists(p_):
+                if aside is None:
+                    aside = tempfile.mkdtemp(prefix=f".{fname}.previous.", dir=output_folder)
+                os.replace(p_, os.path.join(aside, os.path.basename(p_)))
+                kept.append(p_)
+                if msg:
+                    log.warn(msg)
+        # new files are written into a private staging folder; the previous LAZ is only replaced by
+        # the very last step, after the hull and the metadata are in place
+        stage = tempfile.mkdtemp(prefix=f".{fname}.staging.", dir=output_folder)
+    except BaseException:
+        _restore()
+        raise
     log.to_file(log_path)
     try:
         _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_tmp_path, min_density,
-                         log, res, source_crs, timer)
-    except Rejected:
-        import glob as _glob
-        for p in [log_path, metadata_tmp_path, metadata_path, os.path.join(output_folder, fname + "_convex_hull_wgs84.GeoJSON"),
-                  os.path.join(output_folder, fname + "_convex_hull_local.GeoJSON")] \
-                + _glob.glob(os.path.join(output_folder, f".{fname}.laz.*.tmp")):
-            if os.path.exists(p):
-                os.remove(p)
+                         log, res, source_crs, timer, stage=stage, target_crs=target_crs)
+    except BaseException:
+        log.to_file(None)
+        try:
+            for p_ in ours:  # the LAZ is replaced only as the very last step: never removed here
+                try:
+                    os.remove(p_)
+                except FileNotFoundError:
+                    pass
+                except OSError:
+                    pass
+        finally:
+            _restore()
+            shutil.rmtree(stage, ignore_errors=True)
         raise
+    shutil.rmtree(stage, ignore_errors=True)
+    if aside is not None:
+        shutil.rmtree(aside, ignore_errors=True)
+
+
+def decide_crs(hdr, source_crs, log=None, target_crs=None):
+    """The CRS of the file combined with --source-crs: (CrsInfo | None, the file CRS's problems).
+    Raises Rejected. Called once before any existing output is touched (log=None) and in the run."""
+    from . import crsread
+    from .validate import Rejected
+    explicit = bool(source_crs or target_crs)
+    is_local = bool(source_crs and source_crs.strip().lower() == "local")
+    if is_local:
+        # --source-crs local never stops: the file's CRS records are not used, so a broken one
+        # (e.g. text in GeoKey 3072) must not end the run
+        try:
+            crs_info = crsread.read_crs(hdr)
+        except Exception:  # noqa: BLE001
+            crs_info = None
+    else:
+        crs_info = crsread.read_crs(hdr)  # 1.3.0 CRS reader
+    if explicit and not is_local:
+        crs_info = crsread.check_geokeys_with_source(hdr, crs_info)
+    crs_problems: list = []
+    stale = None
+    declared_h = crs_info.height_unit if crs_info is not None else None
+    if crs_info is not None:
+        from . import plausible
+        if explicit:
+            # with --source-crs/--target-crs the file CRS may be reprojected from: test its exact definition
+            # (no low-confidence EPSG guess, degrees of any datum/unit placed through WGS 84)
+            crs_problems = plausible.check(crs_info.exact or crs_info.horizontal, hdr.mins, hdr.maxs,
+                                           ll=crsread.wgs84_points, circular=True)
+        else:
+            crs_problems = plausible.check(crs_info.horizontal, hdr.mins, hdr.maxs)
+        sea = plausible.at_sea(crs_problems)
+        # Only when nothing else rules the CRS out: local coordinates under a stale tag (outside its
+        # area of use) still fall back to local, as before.
+        if sea and len(crs_problems) == 1 and not source_crs:
+            raise Rejected(f"The file's CRS {crs_info.name} puts the data at sea ({sea.split(': ', 1)[1].rstrip('.')}); "
+                           "give the right CRS with --source-crs, or 'local' to keep the coordinates as they are.")
+        if crs_problems:
+            for p in crs_problems:
+                if log is not None:
+                    log.warn(f"CRS {crs_info.name} not usable: {p}")
+            # the horizontal label is stale, but the height system it names is still evidence of
+            # what Z is: a --source-crs relabel keeps it (Codex review 11.3)
+            stale = crs_info if (source_crs and not is_local) else None
+            crs_info = None
+    else:
+        stale = None
+    crs_info, crs_notes = crsread.resolve(crs_info, source_crs, hdr.mins, hdr.maxs, target_value=target_crs,
+                                          stale_info=stale)
+    out_v = crsread.vertical_of(crs_info) if crs_info is not None else None
+    if declared_h is not None and out_v is not None and \
+            abs(out_v.axis_info[0].unit_conversion_factor - declared_h) > 1e-9:
+        raise Rejected(f"The file's GeoKeys declare heights in {'metres' if declared_h == 1.0 else 'feet'}; the given "
+                       f"CRS names {out_v.name} in {out_v.axis_info[0].unit_name}. Give a height system in the file's "
+                       "height unit, or the horizontal CRS alone.")
+    if declared_h is not None and crs_info is not None and crsread.vertical_of(crs_info) is None:
+        # the GeoKeys declare the height unit (e.g. metres): a given CRS in another unit would rescale Z
+        h_ = crsread._base(crs_info.exact or crs_info.horizontal)
+        if h_.is_projected and abs(h_.axis_info[0].unit_conversion_factor - declared_h) > 1e-9:
+            raise Rejected(f"The file's GeoKeys declare heights in {'metres' if declared_h == 1.0 else 'feet'}; the given "
+                           f"CRS {crs_info.name} is in {h_.axis_info[0].unit_name}, so Z would be rescaled. Give a CRS "
+                           "in the height unit of the file, or a compound CRS with an explicit height system.")
+    for n_ in crs_notes:  # what happened to the source CRS: log only (3DT-3544)
+        if log is not None:
+            log.warn(n_)
+    return crs_info, crs_problems
 
 
 def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_tmp_path, min_density,
-                     log, res, source_crs=None, timer=None):
+                     log, res, source_crs=None, timer=None, stage=None, target_crs=None):
     from .validate import Rejected
     log.info(f"Attempting to read file directly: {f}")
     log.info(f"File size: {os.path.getsize(f)} bytes")
@@ -115,24 +244,8 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
     kinds = dict(layout)
     n_total = hdr.point_count
     from . import crsread
-    crs_info = crsread.read_crs(hdr)  # 1.3.0 CRS reader
-    crs_problems: list = []
-    if crs_info is not None:
-        from . import plausible
-        crs_problems = plausible.check(crs_info.horizontal, hdr.mins, hdr.maxs)
-        sea = plausible.at_sea(crs_problems)
-        # Only when nothing else rules the CRS out: local coordinates under a stale tag (outside its
-        # area of use) still fall back to local, as before.
-        if sea and len(crs_problems) == 1 and not source_crs:
-            raise Rejected(f"The file's CRS {crs_info.name} puts the data at sea ({sea.split(': ', 1)[1].rstrip('.')}); "
-                           "give the right CRS with --source-crs, or 'local' to keep the coordinates as they are.")
-        if crs_problems:
-            for p in crs_problems:
-                log.warn(f"CRS {crs_info.name} not usable: {p}")
-            crs_info = None
-    crs_info, crs_notes = crsread.resolve(crs_info, source_crs, hdr.mins, hdr.maxs)
-    for n_ in crs_notes:  # what happened to the source CRS: log only (3DT-3544)
-        log.warn(n_)
+    crs_info, crs_problems = decide_crs(hdr, source_crs, log, target_crs=target_crs)
+    explicit = bool(source_crs or target_crs)
     from . import convert
     if crs_info is None and convert.looks_earth_centred(hdr.mins, hdr.maxs) and \
             not (source_crs and source_crs.strip().lower() == "local"):
@@ -213,12 +326,15 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
     if extend_z < -100 or extend_z > 5500:
         log.error("Z coordinate range is not plausible: < -100 or > 5500")
 
+    if explicit and crs_info is not None:
+        # the header bounds may be stale: check the given CRS's area with the points read
+        crsread.recheck_area(crs_info, (xr[0], yr[0], zr[0]), (xr[1], yr[1], zr[1]))
     ring = hull.result()  # R: chull on all points (sampled above 5e8 points, unseeded)
-    covered_area = geo.polygon_area(ring) if ring.shape[0] >= 3 else 0.0
-    point_density = n / covered_area if covered_area > 0 else math.inf
-    log.info(f"Point density: {r_num(point_density)} points/m², minimum threshold: {min_density} points/m²")
-    if point_density <= min_density:
-        log.warn(f"Point density is less than or equal to {min_density} points per square meter. Is this maybe ALS data or multiple separated plots in one file?")
+    # Degrees, Earth-centred X/Y and feet are no metric plane: when the coordinates will be
+    # converted, the hull and the density come from the converted points (pass B).
+    deferred_density = _may_convert(crs_info)
+    if not deferred_density:
+        _log_density(log, ring, n, min_density)
     log.info("Extend check compleate, start attribute check.")
 
     rh = RHeader(hdr)
@@ -256,11 +372,17 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
         if is_transformable:
             closed = np.vstack([ring, ring[:1]])
             t4326 = geo.transformer(crs_in, 4326)
-            lon, lat = t4326.transform(closed[:, 0], closed[:, 1])
+            if crs_in.pj is not None and crs_in.pj.is_geocentric:
+                # X/Y alone are no position on an Earth-centred CRS (Z = 0 would put the ring on the
+                # equator): this ring only tests the transform; pass B rebuilds the hull in UTM.
+                zc = np.full(closed.shape[0], (zr[0] + zr[1]) / 2)
+                lon, lat, _ = t4326.transform(closed[:, 0], closed[:, 1], zc)
+            else:
+                lon, lat = t4326.transform(closed[:, 0], closed[:, 1])
             convex_hull_wgs84 = np.column_stack([lon, lat])
             if np.any((lon >= 180) | (lon <= -180) | (lat >= 90) | (lat <= -90)) or not np.all(np.isfinite(convex_hull_wgs84)):
                 log.warn("Implausible bbox detected.")
-                if crs_info.source.startswith("source_crs"):
+                if crs_info.source.startswith("source_crs") or crs_info.reproject_to is not None:
                     # A given CRS never falls back to local in silence: the header bounds let it
                     # pass (zeroed in dataset 3374), the points do not.
                     raise Rejected(f"The source CRS {crs_info.name} does not fit the data: the points land "
@@ -293,7 +415,7 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
                                                       or crs_info.source.startswith("source_crs")):
         # the CRS was found where 1.2.1 did not look (or repaired): write it into the header
         if hdr.version_minor >= 4 or not (crs_info.epsg and crs_info.horizontal.is_projected):
-            rh.set_wkt(crs_info.crs.to_wkt("WKT1_GDAL"))
+            rh.set_wkt(geo.wkt1(crs_info.crs))
         else:
             rh.set_epsg(crs_info.epsg)
         for r in crs_info.repairs:
@@ -311,13 +433,25 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
         full_crs = crs_info.crs
         vertical = (next((s for s in full_crs.sub_crs_list if s.is_vertical), None)
                     if full_crs is not None and full_crs.is_compound else None)
-        conv = convert.plan(crs_info.horizontal, (xr[0], yr[0], zr[0]), (xr[1], yr[1], zr[1]), vertical)
+        if crs_info.reproject_to is not None:
+            conv = convert.plan_reproject(crs_info, crs_info.reproject_to, (xr[0], yr[0], zr[0]), (xr[1], yr[1], zr[1]))
+        else:
+            conv = convert.plan(crs_info.horizontal, (xr[0], yr[0], zr[0]), (xr[1], yr[1], zr[1]), vertical,
+                                wgs84_zone=explicit)
+            if conv is None and explicit and crsread._height_not_metric(crs_info):
+                # metric output with --source-crs: a height system in feet becomes metres of its datum
+                conv = convert.plan_reproject(crs_info, crs_info, (xr[0], yr[0], zr[0]), (xr[1], yr[1], zr[1]))
+                if conv is not None:
+                    # only Z changes: keep the file's X/Y scale and offset (no 1 mm requantisation)
+                    conv.scale = (hdr.scale[0], hdr.scale[1], conv.scale[2])
+                    conv.offset = (hdr.offset[0], hdr.offset[1], conv.offset[2])
         if conv is not None:
             log.warn(conv.method)
             tgt = conv.target
-            crs_out = geo.Crs(f"EPSG:{conv.target_epsg}", tgt.to_wkt("WKT2_2019", pretty=True), conv.target_epsg, tgt)
-            if hdr.version_minor >= 4:
-                rh.set_wkt(tgt.to_wkt("WKT1_GDAL"))
+            crs_out = geo.Crs(f"EPSG:{conv.target_epsg}" if conv.target_epsg else tgt.name,
+                              tgt.to_wkt("WKT2_2019", pretty=True), conv.target_epsg, tgt)
+            if hdr.version_minor >= 4 or not conv.target_epsg:
+                rh.set_wkt(geo.wkt1(tgt))
             else:
                 rh.set_geokeys_projected(conv.target_epsg)
     log.info("CRS compleate, write outputs.")
@@ -376,7 +510,8 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
     final_path = os.path.join(output_folder, output_file)
     # write to a temporary name: the output may have the input's name (Galaxy: ./input.laz),
     # possibly a symlink to the source dataset, and the input is still read while writing
-    out_path = os.path.join(output_folder, f".{output_file}.{os.getpid()}.tmp")
+    out_path = os.path.join(stage, output_file) if stage else \
+        os.path.join(output_folder, f".{output_file}.{os.getpid()}.tmp")
     writer = LasWriter(out_path, version_major=1, version_minor=4, header_size=375,
                        file_source_id=hdr.file_source_id, global_encoding=0x10, guid=hdr.guid,
                        creation_day=hdr.creation_day, creation_year=hdr.creation_year, point_format=lay.pf_out,
@@ -384,6 +519,7 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
                        eb_size=lay.record_length - BASE_RECORD_LENGTH[lay.pf_out],
                        generating_software=writer14.TOOL)
     est = writer14.EncodeStats()
+    hull_conv = geo.HullAccumulator()
     try:
         for raw, cols in iter_decoded(hdr, res.chunk_points(hdr.record_length)):
             m = raw.shape[0]
@@ -396,6 +532,7 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
                 X, Y, Z = cols["X"], cols["Y"], cols["Z"]
                 if conv is not None:
                     X, Y, Z = convert_parallel(pool, conv, X, Y, Z, res.cores)
+                    hull_conv.add(np.asarray(X), np.asarray(Y))
                 Xi = quantize_coord(X, offset[0], scale[0])
                 Yi = quantize_coord(Y, offset[1], scale[1])
                 Zi = quantize_coord(Z, offset[2], scale[2])
@@ -410,6 +547,16 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
     writer.close()
     if est.clamped_returns:
         log.warn(f"{est.clamped_returns} points had return numbers outside 1..n; they were clamped.")
+    if conv is not None:
+        # hull and density of the converted (metric, UTM) coordinates; the WGS 84 hull from that ring
+        ring = hull_conv.result()
+        if is_transformable and ring.shape[0] >= 1:
+            closed = np.vstack([ring, ring[:1]])
+            tw = geo._pyproj().Transformer.from_crs(conv.target_horizontal or conv.target, 4326, always_xy=True)
+            lon, lat = tw.transform(closed[:, 0], closed[:, 1])
+            convex_hull_wgs84 = np.column_stack([np.asarray(lon), np.asarray(lat)])
+    if deferred_density:
+        _log_density(log, ring, n, min_density)
 
     timer.start("read-back check and statistics (pass C)")
     # ------------------------------------------------- pass C: read back, verify, statistics
@@ -422,7 +569,7 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
             if os.path.exists(p_):
                 os.remove(p_)
         raise
-    os.replace(out_path, final_path)  # verified: put the file under its final name
+    # verified; it is put under its final name at the very end, with the metadata
     out_names = [nm for nm, _ in column_layout(out_hdr)]
     post_stats = stats_post.to_rlist()
     timer.start("hull GeoJSON and metadata")
@@ -462,11 +609,16 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
                   ("wkt", LOCAL_CS_WKT1)]
     else:
         pj = conv.target if conv is not None else crs_info.crs
-        kind = ("projected" if pj.is_projected else "geographic" if pj.is_geographic else
+        kind = ("compound" if (conv is not None and conv.kind == "reproject" and pj.is_compound) else
+                "projected" if pj.is_projected else "geographic" if pj.is_geographic else
                 "geocentric" if pj.is_geocentric else "compound" if pj.is_compound else "other")
-        cblock = [("source", crs_info.source), ("kind", kind),
+        cblock = [("source", "target_crs" if crs_info.reproject_to is not None else crs_info.source), ("kind", kind),
                   ("epsg", conv.target_epsg if conv is not None else crs_info.epsg), ("name", pj.name),
                   ("wkt", wkt_out)]
+        if crs_info.reproject_to is not None and conv is not None:
+            from .crsread import label as _label
+            from .crsread import label_full as _label_full
+            cblock.append(("reprojected_from", f"{_label_full(crs_info)} ({crs_info.source})"))
     crs_block = RList.named([(k, RVec("int" if k == "epsg" else "chr", [v])) for k, v in cblock] +
                             [("repairs", RVec("chr", list(crs_info.repairs) if crs_info is not None else [], asis=True))])
     conv_block = NULL if conv is None else RList.named([
@@ -487,9 +639,35 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
     doc = RList.named([("before_standardization", pre), ("after_standardization", post),
                        ("crs", crs_block),
                        ("repairs", RVec("chr", repairs_all, asis=True)), ("conversion", conv_block)])
+    if stage:
+        metadata_tmp_path = os.path.join(stage, os.path.basename(metadata_path))
     with open(metadata_tmp_path, "w", encoding="utf-8") as fh:
         fh.write(dumps_pretty(doc) + "\n")
     os.replace(metadata_tmp_path, metadata_path)
+    os.replace(out_path, final_path)  # verified, sidecars in place: the LAZ goes last
+
+
+def _may_convert(crs_info) -> bool:
+    """True when convert.plan() can convert this CRS (degrees, Earth-centred, feet)."""
+    if crs_info is None:
+        return False
+    if crs_info.reproject_to is not None:
+        return True
+    h = crs_info.horizontal
+    if h.is_geographic or h.is_geocentric:
+        return True
+    if h.is_projected and h.axis_info:
+        return abs(h.axis_info[0].unit_conversion_factor - 1.0) >= 1e-12 and \
+            "foot" in (h.axis_info[0].unit_name or "").lower()
+    return False
+
+
+def _log_density(log, ring, n, min_density):
+    covered_area = geo.polygon_area(ring) if ring.shape[0] >= 3 else 0.0
+    point_density = n / covered_area if covered_area > 0 else math.inf
+    log.info(f"Point density: {r_num(point_density)} points/m², minimum threshold: {min_density} points/m²")
+    if point_density <= min_density:
+        log.warn(f"Point density is less than or equal to {min_density} points per square meter. Is this maybe ALS data or multiple separated plots in one file?")
 
 
 def list_free_iter(it):

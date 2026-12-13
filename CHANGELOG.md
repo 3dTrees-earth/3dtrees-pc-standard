@@ -1,5 +1,39 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+- `--source-crs` and the new `--target-crs` split the two jobs (Kilian, 12 Dec 2026).
+  - `--source-crs` (per file) names the CRS the coordinates ARE in. It replaces the file's CRS label and
+    never reprojects between CRSs (the 1.3.0 meaning; degrees, feet and Earth-centred coordinates still go
+    to UTM metres as in 1.3.0, and feet heights to metres). `--source-crs local` never stops and never moves points; it drops
+    the file's CRS and writes a `LOCAL_CS`, also for degree- or Earth-centred-looking numbers. Local tiles
+    with offsets keep their layout and pass the collection gate.
+  - `--target-crs` (per dataset) names the CRS to deliver in. A file in another CRS (after `--source-crs`) is
+    reprojected from its exact definition (a real TOWGS84 datum shift kept, no low-confidence EPSG guess); its
+    height system stays (in metres). The target must be a projected CRS in metres (degrees, feet or
+    Earth-centred targets stop: they would end in per-tile UTM zones). Data
+    outside the target's area of use stop. A file with no usable CRS and no `--source-crs` stops (it cannot
+    be reprojected). With `--source-crs local` the target is not applied. `--target-crs local` stops.
+  - Both together: relabel first, then reproject into the target if it differs. The points read must
+    fit both the source's and the target's area of use.
+  - A target with a height system needs the file's own height system (or one given with
+    `--source-crs`); a 3D projected target stops. A depth axis is never relabelled as a height.
+  - A file CRS dropped as implausible (stale horizontal label) keeps its height system as evidence for a
+    `--source-crs` relabel. `--source-crs local` also ignores broken CRS records and the target.
+  - Collection: with `--target-crs` every tile must already be in that CRS (run the single-file step with
+    `--target-crs` first); the collection step does not reproject.
+  - Neither flag: outputs are the same as 1.3.0, except the hull and density of converted inputs (below).
+- `--source-crs` accepts CRSs of the EPSG database only (an EPSG code or an equivalent WKT) in metres, feet or
+  degrees, or Earth-centred, with an EPSG height system (upward axis); custom projections, km, grads, depth axes
+  and another height datum than the file's stop with the reason (Kilian, 12 Dec 2026). Earlier outputs stay
+  until the new LAZ, hull and metadata are complete.
+
+### Fixed
+- Converted input (Earth-centred, degrees, feet): the WGS 84 hull and the point density now come from the
+  converted coordinates. An Earth-centred file's hull lay on the equator (dataset 3452); the density of degree
+  input was 1e10-1e14 points/m2 and of US-feet input points/ft2 (false low-density warning).
+
 ## 1.3.0 (2026-12-10)
 
 Rewritten in Python (the 1.2.1 R code stays in `src/`, its image in `Dockerfile.r-1.2.1`).

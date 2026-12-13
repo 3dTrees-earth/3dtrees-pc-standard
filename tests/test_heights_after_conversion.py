@@ -75,8 +75,9 @@ def test_a_horizontal_source_crs_keeps_the_files_height_system(tmp_path):
     assert meta["crs"]["source"] == "source_crs"
 
 
-def test_a_compound_source_crs_replaces_the_files_height_system(tmp_path):
+def test_a_compound_source_crs_of_another_height_datum_stops(tmp_path, capsys):
+    # 12 Dec 2026 (Codex review): relabelling DHHN2016 heights as DHHN92 changed their meaning
+    # silently; converting needs a geoid model the tool does not apply, so the run stops.
     out = tmp_path / "o"
-    assert run_tool(_utm32_dhhn2016(tmp_path), out, "--source-crs", "EPSG:25832+5783") == 0
-    crs = _out(out)[1].header.parse_crs()
-    assert "DHHN92" in crs.sub_crs_list[1].name
+    assert run_tool(_utm32_dhhn2016(tmp_path), out, "--source-crs", "EPSG:25832+5783") == 1
+    assert "needs a geoid model" in capsys.readouterr().err

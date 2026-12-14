@@ -71,8 +71,8 @@ def run_single(f: str, output_folder: str, min_density: int, log: RLogger,
     hdr0 = check_input(f)  # 1.3.0: reject unusable input before anything is written
     if source_crs or target_crs:
         from . import crsread as _cr
-        # validate the source CRS text before anything is written; whether it fits the data, or is
-        # reprojected into from the file's CRS, is decided once the file CRS is read
+        # Validate both CRS arguments before writing. The file's CRS and any source override
+        # determine whether the points need reprojection to the target.
         _loc = bool(source_crs and source_crs.strip().lower() == "local")
         for what, val in (("source", source_crs), ("target", target_crs)):
             if val and not (_loc and what == "target"):  # local: the target is not applied
@@ -165,7 +165,8 @@ def run_single(f: str, output_folder: str, min_density: int, log: RLogger,
 
 
 def decide_crs(hdr, source_crs, log=None, target_crs=None):
-    """The CRS of the file combined with --source-crs: (CrsInfo | None, the file CRS's problems).
+    """Apply any --source-crs relabel and plan any --target-crs reprojection.
+    Returns (CrsInfo | None, the file CRS's problems).
     Raises Rejected. Called once before any existing output is touched (log=None) and in the run."""
     from . import crsread
     from .validate import Rejected
@@ -181,7 +182,8 @@ def decide_crs(hdr, source_crs, log=None, target_crs=None):
     else:
         crs_info = crsread.read_crs(hdr)  # 1.3.0 CRS reader
     if explicit and not is_local:
-        crs_info = crsread.check_geokeys_with_source(hdr, crs_info)
+        flags = crsread.crs_flags(source_crs, target_crs)
+        crs_info = crsread.check_geokeys_with_source(hdr, crs_info, flags)
     crs_problems: list = []
     stale = None
     declared_h = crs_info.height_unit if crs_info is not None else None
@@ -225,7 +227,7 @@ def decide_crs(hdr, source_crs, log=None, target_crs=None):
             raise Rejected(f"The file's GeoKeys declare heights in {'metres' if declared_h == 1.0 else 'feet'}; the given "
                            f"CRS {crs_info.name} is in {h_.axis_info[0].unit_name}, so Z would be rescaled. Give a CRS "
                            "in the height unit of the file, or a compound CRS with an explicit height system.")
-    for n_ in crs_notes:  # what happened to the source CRS: log only (3DT-3544)
+    for n_ in crs_notes:  # relabelling and reprojection notes go to the log only (3DT-3544)
         if log is not None:
             log.warn(n_)
     return crs_info, crs_problems
@@ -327,7 +329,7 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
         log.error("Z coordinate range is not plausible: < -100 or > 5500")
 
     if explicit and crs_info is not None:
-        # the header bounds may be stale: check the given CRS's area with the points read
+        # The header bounds may be stale. Recheck source and target areas with the points read.
         crsread.recheck_area(crs_info, (xr[0], yr[0], zr[0]), (xr[1], yr[1], zr[1]))
     ring = hull.result()  # R: chull on all points (sampled above 5e8 points, unseeded)
     # Degrees, Earth-centred X/Y and feet are no metric plane: when the coordinates will be
@@ -439,7 +441,7 @@ def _run_single_body(f, output_folder, fname, log_path, metadata_path, metadata_
             conv = convert.plan(crs_info.horizontal, (xr[0], yr[0], zr[0]), (xr[1], yr[1], zr[1]), vertical,
                                 wgs84_zone=explicit)
             if conv is None and explicit and crsread._height_not_metric(crs_info):
-                # metric output with --source-crs: a height system in feet becomes metres of its datum
+                # With either CRS flag, convert heights in feet to metres in the same datum.
                 conv = convert.plan_reproject(crs_info, crs_info, (xr[0], yr[0], zr[0]), (xr[1], yr[1], zr[1]))
                 if conv is not None:
                     # only Z changes: keep the file's X/Y scale and offset (no 1 mm requantisation)

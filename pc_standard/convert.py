@@ -105,7 +105,7 @@ def _target_for(crs, lon, lat):
 
 def _vertical_in_metres(vertical, find_epsg=False):
     """The same vertical datum with a metre axis (EPSG-identified when it exists), and the factor
-    that turns the input's height values into metres. ``find_epsg`` (--source-crs only): when the
+    that turns the input's height values into metres. With ``find_epsg`` (either CRS flag), when the
     name does not identify it, search the EPSG height systems of that datum in metres (e.g. NGVD29
     height (ftUS) -> 7968), so the output stays an EPSG height system."""
     pyproj = geo._pyproj()
@@ -161,8 +161,7 @@ def plan(crs, mins, maxs, vertical=None, wgs84_zone=False) -> Conversion | None:
         pm = crs.prime_meridian
         unit = crs.axis_info[0].unit_name.lower() if crs.axis_info else "degree"
         if wgs84_zone and ((pm is not None and abs(pm.longitude) > 1e-12) or "degree" not in unit):
-            # with --source-crs only (1.3.0 zones kept otherwise): another prime meridian or unit
-            # another prime meridian or angle unit: the UTM zone comes from the WGS 84 position
+            # For another prime meridian or angle unit, choose the UTM zone from the WGS 84 position.
             try:
                 from . import crsread
                 ll = crsread.wgs84_points(crs, mins, maxs)
@@ -222,9 +221,8 @@ def plan(crs, mins, maxs, vertical=None, wgs84_zone=False) -> Conversion | None:
 
 
 def plan_reproject(file_info, given, mins, maxs) -> Conversion:
-    """Reproject from the file's CRS into a given --source-crs that differs from it. A geographic,
-    Earth-centred or feet given CRS ends in its UTM zone (metric output, as for every converted
-    input); a projected metric one is the target itself.
+    """Reproject from the effective source (--source-crs or the file's CRS) into --target-crs,
+    a projected CRS in metres.
 
     Heights (metric output): a height system the file names stays, converted to metres of the same
     datum (EPSG-identified). Without one, Z of an Earth-centred or 3D geographic file is ellipsoidal (a

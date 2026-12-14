@@ -7,8 +7,9 @@ import shutil
 import laspy
 import numpy as np
 import pyproj
+import pytest
 
-from conftest import make_las, run_tool
+from conftest import geokeys, make_las, run_tool
 
 
 def meta(out, name="a"):
@@ -103,6 +104,46 @@ def test_local_with_a_target_ignores_the_target(tmp_path):
 def test_local_target_is_refused(tmp_path):
     p = make_las(tmp_path / "a.las", epsg=25832)
     assert run_tool(p, tmp_path / "o", "--target-crs", "local") != 0
+
+
+def test_custom_file_crs_rejection_names_target_flag(tmp_path, capsys):
+    custom = pyproj.CRS("+proj=tmerc +lon_0=9.123 +k=0.9996 +x_0=500000 +datum=WGS84 +units=m +type=crs")
+    p = make_las(tmp_path / "a.las", pf=6, version="1.4", wkt=custom.to_wkt("WKT1_GDAL"))
+    assert run_tool(p, tmp_path / "o", "--target-crs", "25832") == 1
+    err = capsys.readouterr().err
+    assert "The file's CRS" in err
+    assert ("is not supported for --target-crs: its definition matches no CRS of the EPSG database. "
+            "Give the file's CRS as an EPSG code with --source-crs (metric, feet, degree or Earth-centred, optionally + an EPSG height system), or 'local'.") in err
+
+
+@pytest.mark.parametrize("method", ["single_file", "collection"])
+@pytest.mark.parametrize("args, expected", [
+    (("--target-crs", "25832"),
+     "for --target-crs: its GeoKeys declare a linear unit with code 9036. "
+     "Give the file's CRS as an EPSG code with --source-crs (metric, feet, degree or Earth-centred, optionally + an EPSG height system), or 'local'."),
+    (("--source-crs", "25832"),
+     "for --source-crs: its GeoKeys declare a linear unit with code 9036. "
+     "Give the EPSG code of a metric, feet, degree or Earth-centred CRS (optionally + an EPSG height system)."),
+    (("--source-crs", "25832", "--target-crs", "32632"),
+     "with --source-crs/--target-crs: its GeoKeys declare a linear unit with code 9036. "
+     "Give the EPSG code of a metric, feet, degree or Earth-centred CRS (optionally + an EPSG height system)."),
+], ids=["target", "source", "both"])
+def test_kilometre_geokeys_rejection_names_active_flags(tmp_path, capsys, method, args, expected):
+    tiles = tmp_path / "tiles"
+    tiles.mkdir()
+    keys = geokeys((1024, 0, 1, 1), (3072, 0, 1, 25832), (3076, 0, 1, 9036))
+    p = make_las(tiles / "a.las", epsg=None, vlrs=(laspy.VLR("LASF_Projection", 34735, "GeoKeys", keys),))
+    inp = tiles if method == "collection" else p
+    assert run_tool(inp, tmp_path / "o", *args, method=method) == 1
+    assert capsys.readouterr().err == f"Error: The file's CRS is not supported {expected}\nExecution halted\n"
+
+
+def test_target_depth_rejection_names_both_flags(tmp_path, capsys):
+    p = make_las(tmp_path / "a.las", epsg=26918, x0=486300, y0=4422200)
+    assert run_tool(p, tmp_path / "o", "--source-crs", "26918", "--target-crs", "EPSG:26918+6358") == 1
+    err = capsys.readouterr().err
+    assert "is not supported with --source-crs/--target-crs: its height system" in err
+    assert "is a depth" in err and "Give a projected CRS in metres as EPSG code." in err
 
 
 # --- relabel, then reproject -------------------------------------------------------------------

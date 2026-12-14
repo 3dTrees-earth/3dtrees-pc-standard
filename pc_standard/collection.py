@@ -215,6 +215,8 @@ def _height_errors(heights, *, target=None, off_target=()) -> list[str]:
 
 def run_collection(f: str, output_folder: str, approx_lon, approx_lat, res: Resources,
                    source_crs: str | None = None, log=None, target_crs: str | None = None) -> None:
+    from . import crsread
+    flags = crsread.crs_flags(source_crs, target_crs)
     files = list_las_files(f)
     files_info = []
     heights = []
@@ -225,7 +227,6 @@ def run_collection(f: str, output_folder: str, approx_lon, approx_lat, res: Reso
         except Rejected as e:
             raise Rejected(f"{os.path.basename(file)}: {e}") from e
         layout = column_layout(hdr)
-        from . import crsread
         _is_loc = bool(source_crs and source_crs.strip().lower() == "local")
         if _is_loc:
             try:  # local never stops on broken CRS records (they are not used)
@@ -237,7 +238,7 @@ def run_collection(f: str, output_folder: str, approx_lon, approx_lat, res: Reso
         # with a target the tiles must ALREADY be in it: the source is not applied before the gate
         _src = source_crs if (_is_loc or not target_crs) else None
         if (source_crs or target_crs) and not _is_loc:
-            _ci = crsread.check_geokeys_with_source(hdr, _ci)
+            _ci = crsread.check_geokeys_with_source(hdr, _ci, flags)
         if _ci is not None:
             from . import plausible
             # A 1.3.0 single-file output already passed this test, or carries the CRS a person
@@ -332,7 +333,7 @@ def run_collection(f: str, output_folder: str, approx_lon, approx_lat, res: Reso
             raise _Rj("The target CRS cannot be local coordinates.")
         if _t is not None:
             _cr.check_target_metric(_t)
-            _t = _cr.check_supported(_t, "target CRS")
+            _t = _cr.check_supported(_t, "target CRS", flags)
             th = _cr._base(_t.exact or _t.horizontal)
             off = [nm for nm, c in geo_ if c.pj is None or not _cr.same_horizontal(_cr._base(c.pj.sub_crs_list[0] if c.pj.is_compound else c.pj), th)]
             if off:

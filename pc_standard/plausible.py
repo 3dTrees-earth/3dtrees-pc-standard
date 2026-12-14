@@ -15,7 +15,7 @@ A failing CRS is treated as "no usable CRS"; the reasons are returned as sentenc
 
 classify() splits the reasons into hard ones (the coordinates cannot be in this CRS at all:
 wrong units, not transformable, outside the area of use) and soft ones (at sea, an unusually
-wide geographic span).  A CRS a person gave with --source-crs only stops on hard reasons.
+wide geographic span).  A CRS given with --source-crs stops on hard reasons or a location at sea.
 """
 from __future__ import annotations
 
@@ -86,7 +86,7 @@ def classify(crs, mins, maxs, ll=None, circular=False) -> tuple[list[str], list[
     if aou is not None:
         w, s, e, n = aou.west - MARGIN_DEG, aou.south - MARGIN_DEG, aou.east + MARGIN_DEG, aou.north + MARGIN_DEG
         if circular:
-            # on the circle: a margin across +-180 degrees wraps (used with --source-crs)
+            # With either CRS flag, a margin across ±180 degrees wraps.
             span = (aou.east - aou.west) % 360.0 or (360.0 if aou.east != aou.west else 0.0)
             full = span + 2 * MARGIN_DEG
             inside_lon = np.ones_like(lon, dtype=bool) if full >= 360.0 else (((lon - w) % 360.0) <= full)

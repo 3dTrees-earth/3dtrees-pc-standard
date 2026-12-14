@@ -30,13 +30,13 @@ MIN_CONFIDENCE = 25
 
 @dataclass
 class CrsInfo:
-    source: str                 # file_wkt | file_geokeys | file_citation | (later: source_crs_*, local)
+    source: str                 # file_wkt | file_geokeys | file_citation | source_crs
     crs: object                 # pyproj.CRS as found (after repairs), may be compound
     horizontal: object          # pyproj.CRS used for checks / transformations
     epsg: int | None
     repairs: list = field(default_factory=list)
     raw: str = ""               # the text the CRS was read from
-    reproject_to: object = None  # CrsInfo of a given --source-crs that differs from this (file) CRS
+    reproject_to: object = None  # CrsInfo of --target-crs when the effective source needs conversion
     geokeys: object = None      # CrsInfo the file's GeoKeys name, when they differ from the WKT record
     exact: object = None        # the horizontal CRS as defined (a non-zero datum shift kept, no EPSG guess)
     ellipsoidal_z: bool = False  # the definition has an ellipsoidal height axis (3D geographic/projected, ECEF)
@@ -190,7 +190,7 @@ def _from_citation(gk: GeoKeys, explicit: bool = False):
 
     The citation keys (3073, 1026, 2049) are read first; some writers store the text in
     GeoAsciiParams without a key pointing to it, so the whole text is read last.
-    ``explicit`` (--source-crs only, 1.3.0 behaviour otherwise unchanged): an explicit EPSG code
+    With ``explicit`` (used for either CRS flag and GeoKey conflict checks), an explicit EPSG code
     anywhere in the citation wins over a CRS name, every EPSG code counts (not only one per name),
     and "EPSG: 4979" with a space is read."""
     names = _epsg_names()
@@ -464,7 +464,8 @@ def _geokeys_info(gk, repairs, centre, explicit=False):
 
 
 def parse_source_crs(value: str):
-    """--source-crs: an EPSG code ("25832", "EPSG:25832"), a WKT string, or "local".
+    """Parse an EPSG code ("25832", "EPSG:25832") or WKT for either CRS flag.
+    Only --source-crs accepts "local". Callers reject it for --target-crs.
 
     Returns (CrsInfo | None, is_local).  Raises ValueError for text that is no CRS."""
     pyproj = _pyproj()
@@ -507,6 +508,11 @@ def parse_source_crs(value: str):
     return info, False
 
 
+def crs_flags(source_crs, target_crs):
+    """CLI flags to name in validation errors, in source/target order."""
+    return tuple(flag for flag, value in (("--source-crs", source_crs), ("--target-crs", target_crs)) if value)
+
+
 def resolve(file_info, source_value, mins, maxs, target_value=None, stale_info=None):
     """Combine the file CRS with --source-crs (relabel) and --target-crs (reproject).
     Returns (CrsInfo | None, notes).
@@ -522,6 +528,7 @@ def resolve(file_info, source_value, mins, maxs, target_value=None, stale_info=N
     notes: list = []
     if not source_value and not target_value:
         return file_info, notes
+    flags = crs_flags(source_value, target_value)
     is_local = False
     effective = file_info
     if source_value:
@@ -534,7 +541,7 @@ def resolve(file_info, source_value, mins, maxs, target_value=None, stale_info=N
                 notes.append("The coordinates are local ('local' source CRS): the target CRS is not applied.")
             notes.append("Used the source CRS (local coordinates); the file's CRS, if any, is not used.")
             return None, notes
-        effective = _relabel(file_info, src, mins, maxs, notes, stale_info=stale_info)
+        effective = _relabel(file_info, src, mins, maxs, notes, flags, stale_info=stale_info)
     if not target_value:
         return effective, notes
     try:
@@ -545,14 +552,14 @@ def resolve(file_info, source_value, mins, maxs, target_value=None, stale_info=N
         raise Rejected("The target CRS cannot be 'local'; leave it out for local data.")
     _check_map_crs(tgt, "target CRS")
     check_target_metric(tgt)
-    tgt = check_supported(tgt, "target CRS")
+    tgt = check_supported(tgt, "target CRS", flags)
     if effective is None:
         # A target asks for georeferenced output; without a known source it cannot be honoured.
         # Local data opt out explicitly with --source-crs local (the target is then not applied).
         raise Rejected(f"The file names no usable CRS for these coordinates, so they cannot be reprojected "
                        f"to the target CRS {label_full(tgt)}: give the file's CRS as the source CRS, "
                        "or 'local' for local coordinates.")
-    check_supported(effective, "file's CRS" if not source_value else "source CRS")
+    check_supported(effective, "file's CRS" if not source_value else "source CRS", flags)
     _check_heights(effective, tgt)
     tv = vertical_of(tgt)
     if tv is not None and vertical_of(effective) is None:
@@ -602,13 +609,13 @@ def _check_map_crs(src, role):
                        "give a projected, geographic or Earth-centred CRS" + (", or 'local'." if role == "source CRS" else "."))
 
 
-def _relabel(file_info, src, mins, maxs, notes, stale_info=None):
+def _relabel(file_info, src, mins, maxs, notes, flags, stale_info=None):
     """--source-crs: the CRS the coordinates are in; it replaces the file's label (no reprojection).
     The file's height system stays when only a horizontal CRS is given."""
     from . import plausible
     from .validate import Rejected
     _check_map_crs(src, "source CRS")
-    src = check_supported(src, "given CRS")
+    src = check_supported(src, "given CRS", flags)
     hard, soft = plausible.classify(src.exact or src.horizontal, mins, maxs, ll=wgs84_points, circular=True)
     if hard:
         raise Rejected(f"The source CRS {src.name} does not fit the data: {hard[0].rstrip('.')}.")
@@ -630,7 +637,7 @@ def _relabel(file_info, src, mins, maxs, notes, stale_info=None):
         if vertical is None and file_info.geokeys is not None:
             vertical = vertical_of(file_info.geokeys)
         if vertical is not None:
-            _check_vertical(vertical, "file's CRS", file_info.name)
+            _check_vertical(vertical, "file's CRS", file_info.name, flags)
             pyproj = _pyproj()
             keep = src.exact if (src.exact is not None and src.exact.is_bound) else None
             compound = pyproj.crs.CompoundCRS(name=f"{src.crs.name} + {vertical.name}",
@@ -750,8 +757,8 @@ def vertical_of(info):
 
 
 def _height_not_metric(file_info) -> bool:
-    """With --source-crs every output is metric: a height system in feet goes the reprojection way
-    (same horizontal CRS, Z converted to metres in the same height datum)."""
+    """With either CRS flag, convert heights in feet to metres in the same datum
+    even when the horizontal CRS stays the same."""
     fv = vertical_of(file_info)
     try:
         return fv is not None and abs(fv.axis_info[0].unit_conversion_factor - 1.0) > 1e-12
@@ -873,8 +880,8 @@ def _check_vertical_area(src, lon, lat, what):
 
 
 def recheck_area(info, mins, maxs):
-    """After the points are read: the given CRS's area of use with the real bounds (the header may
-    be stale). ``info`` is the resolved CrsInfo of a run with --source-crs."""
+    """Check the effective source and any reprojection target against the bounds of the
+    points read. The header bounds used to resolve --source-crs and --target-crs may be stale."""
     if info is None:
         return
     if info.reproject_to is not None:
@@ -937,7 +944,7 @@ def _in_lon(lon, west, east, margin):
 
 
 def check_reproject_area(file_info, src, mins, maxs):
-    """Stop when the data (in the file's CRS) lie outside the given CRS's area of use (+ margin).
+    """Stop when the data in the effective source CRS lie outside the target's area of use (+ margin).
     The compound CRS's own area is used when it has one (e.g. a national height system)."""
     from . import plausible
     from .validate import Rejected
@@ -996,18 +1003,31 @@ def _unit_ok(axis, kinds) -> bool:
     return False
 
 
-def check_supported(info, role):
-    """A CRS the tool reprojects into/from or labels with --source-crs must be an EPSG CRS (the
+def _unsupported(role, name, why, flags):
+    from .validate import Rejected
+    subject = f"{role} {name}" if name is not None else role
+    context = f"with {'/'.join(flags)}" if len(flags) > 1 else f"for {flags[0]}"
+    if role == "target CRS":
+        hint = "Give a projected CRS in metres as EPSG code."
+    elif "--source-crs" not in flags:
+        # the file's own CRS cannot be reprojected from: the person names it
+        hint = ("Give the file's CRS as an EPSG code with --source-crs (metric, feet, degree or Earth-centred, "
+                "optionally + an EPSG height system), or 'local'.")
+    else:
+        hint = "Give the EPSG code of a metric, feet, degree or Earth-centred CRS (optionally + an EPSG height system)."
+    return Rejected(f"The {subject} is not supported {context}: {why}. {hint}")
+
+
+def check_supported(info, role, flags):
+    """A CRS used for --source-crs relabelling or --target-crs reprojection must be an EPSG CRS (the
     definition matches the EPSG database, a WKT may be given) in metres, feet or degrees, or
     Earth-centred, with an upward height axis. Anything else stops with the reason, instead of a
     guess (12 Dec 2026, Codex review 3). Returns ``info`` with a matching EPSG compound definition,
     so its area of use is known."""
-    from .validate import Rejected
     pyproj = _pyproj()
 
     def stop(why):
-        raise Rejected(f"The {role} {info.name} is not supported for --source-crs: {why}. Give the EPSG code of a "
-                       "metric, feet, degree or Earth-centred CRS (optionally + an EPSG height system).")
+        raise _unsupported(role, info.name, why, flags)
     h = info.exact or info.horizontal
     hb = _base(h)
     if h.is_bound and (hb.is_geocentric or len(hb.axis_info) > 2):
@@ -1042,7 +1062,7 @@ def check_supported(info, role):
             stop("its ellipsoidal heights are not in metres")
     v = vertical_of(info)
     if v is not None:
-        _check_vertical(v, role, info.name)
+        _check_vertical(v, role, info.name, flags)
         if not h.is_bound:
             try:
                 ccode = info.crs.to_epsg(min_confidence=70)
@@ -1053,14 +1073,12 @@ def check_supported(info, role):
     return info
 
 
-def _check_vertical(v, role, name):
+def _check_vertical(v, role, name, flags):
     """A height system the tool keeps or labels with: EPSG, upward axis, metres or feet."""
-    from .validate import Rejected
     pyproj = _pyproj()
 
     def stop(why):
-        raise Rejected(f"The {role} {name} is not supported for --source-crs: {why}. Give the EPSG code of a "
-                       "metric, feet, degree or Earth-centred CRS (optionally + an EPSG height system).")
+        raise _unsupported(role, name, why, flags)
     vcode = v.to_epsg(min_confidence=70)
     if vcode is None or not _equivalent(pyproj.CRS.from_epsg(vcode), v):
         stop(f"its height system {v.name} matches no EPSG height system")
@@ -1075,8 +1093,8 @@ _METER_UNIT = re.compile(r'UNIT\["Meter",\s*1(?:\.0*)?(?:\s*,\s*AUTHORITY\["EPSG
 
 
 def _meter_repair_mismatch(info):
-    """The RIEGL "Meter" repair takes the WKT's own EPSG code: with --source-crs the WKT, with its
-    geographic angle unit corrected, must be equivalent to that EPSG CRS, else it is a reason to stop."""
+    """For either CRS flag, the RIEGL WKT with its "Meter" angle unit corrected must be
+    equivalent to the EPSG CRS it claims."""
     raw = info.raw or ""
     if not _geogcs_angle_unit_is_meter(raw):
         return None
@@ -1143,18 +1161,16 @@ _LINEAR_OK = {9001, 9002, 9003}      # metre, foot, US survey foot
 _ANGULAR_OK = {9102, 9122}           # degree
 
 
-def check_geokeys_with_source(hdr, info, role="file's CRS"):
-    """With --source-crs: the GeoKeys must not declare units or height systems the tool would read
+def check_geokeys_with_source(hdr, info, flags, role="file's CRS"):
+    """With either CRS flag, the GeoKeys must not declare units or height systems the tool would read
     wrongly (km, grads, a user-defined or unknown height system). Returns ``info`` with the height
     system the GeoKeys name, when they name one and ``info`` has none (user-defined, citation)."""
-    from .validate import Rejected
     gk = read_geokeys(hdr)
     if gk is None:
         return info
 
     def stop(why):
-        raise Rejected(f"The {role} is not supported for --source-crs: its GeoKeys declare {why}. Give the EPSG "
-                       "code of a metric, feet, degree or Earth-centred CRS (optionally + an EPSG height system).")
+        raise _unsupported(role, None, f"its GeoKeys declare {why}", flags)
     if info is None:
         centre0 = ((hdr.mins[0] + hdr.maxs[0]) / 2, (hdr.mins[1] + hdr.maxs[1]) / 2)
         try:
@@ -1183,7 +1199,7 @@ def check_geokeys_with_source(hdr, info, role="file's CRS"):
             stop(f"the unknown height system code {vk}")
         if not vcrs.is_vertical:
             stop(f"the height system code {vk}, which is not a height system")
-        _check_vertical(vcrs, role, f"EPSG:{vk}")
+        _check_vertical(vcrs, role, f"EPSG:{vk}", flags)
         if info is not None and (info.source != "file_wkt" or vertical_of(info) is None):
             # declared by the GeoKeys and not overruled by a WKT height system; kept if the CRS is dropped
             info.height_unit = vcrs.axis_info[0].unit_conversion_factor

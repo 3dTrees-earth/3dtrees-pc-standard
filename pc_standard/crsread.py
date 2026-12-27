@@ -116,7 +116,7 @@ def read_geokeys(hdr) -> GeoKeys | None:
 
 _UNITS = {9001: "m", 9002: "ft", 9003: "us-ft"}
 _TRANSFORMS = {
-    1: "tmerc", 7: "merc", 8: "lcc2", 9: "lcc1", 11: "aea",
+    1: "tmerc", 3: "somerc", 7: "merc", 8: "lcc2", 9: "lcc1", 11: "aea",
 }
 
 
@@ -145,6 +145,8 @@ def _from_user_defined(gk: GeoKeys):
         datum = "+datum=WGS84"
     units = _UNITS.get(gk.value(3076) or 9001, "m")
     kind = _TRANSFORMS[ct]
+    if kind == "somerc":
+        return _swiss_oblique_mercator(gk, datum)
     if kind == "tmerc":
         p = (f"+proj=tmerc +lat_0={g(3081)} +lon_0={g(3080)} +k={g(3092, 1.0)} "
              f"+x_0={g(3082)} +y_0={g(3083)}")
@@ -174,6 +176,34 @@ def _from_user_defined(gk: GeoKeys):
         return pyproj.CRS.from_proj4(f"{p} {datum} +units={units} +no_defs +type=crs")
     except Exception:  # noqa: BLE001
         return None
+
+
+def _swiss_oblique_mercator(gk: GeoKeys, datum: str):
+    """Oblique Mercator GeoKeys (3075 = 3) in the Swiss form (LV95, LV03), or None.
+
+    Only azimuth 90 degrees is read: there the false origin is the projection centre, for other azimuths
+    the GeoKeys do not say which origin is meant. pyproj also proposes EPSG codes whose parameters differ
+    (confidence 25), so the EPSG definition must have the same parameters."""
+    pyproj = _pyproj()
+    lon, lat, azimuth = gk.value(3088), gk.value(3089), gk.value(3094)
+    # writers use the false easting/northing or the easting/northing at the projection centre
+    x0, y0 = (gk.value(a) if gk.value(a) is not None else gk.value(b) for a, b in ((3082, 3090), (3083, 3091)))
+    grid_angle, scale = gk.value(3096), gk.value(3093)
+    if None in (lon, lat, azimuth, x0, y0) or gk.value(3076) not in (None, 0, 9001) or gk.value(2061) not in (None, 0):
+        return None
+    if azimuth != 90 or grid_angle not in (None, 90):
+        return None
+    try:
+        crs = pyproj.CRS.from_proj4(f"+proj=somerc +lat_0={lat} +lon_0={lon} +k_0={1.0 if scale is None else scale} "
+                                    f"+x_0={x0} +y_0={y0} {datum} +units=m +no_defs +type=crs")
+        for m in crs.list_authority(min_confidence=MIN_CONFIDENCE):
+            if m.auth_name == "EPSG":
+                epsg = pyproj.CRS.from_epsg(int(m.code))
+                if _same_definition(crs, epsg):
+                    return epsg
+    except Exception:  # noqa: BLE001
+        pass
+    return None
 
 
 @lru_cache(maxsize=1)
@@ -750,10 +780,10 @@ def same_horizontal(a, b) -> bool:
 
 
 def vertical_of(info):
-    c = info.crs
-    if c.is_bound:
-        c = c.source_crs
-    return next((x for x in c.sub_crs_list if x.is_vertical), None) if c.is_compound else None
+    """The height system of a CrsInfo, or None. A geoid grid named in the WKT (PROJ4_GRIDS) makes it a
+    BoundCRS without a datum of its own; the height system is that one's source CRS."""
+    c = _base(info.crs)
+    return next((_base(x) for x in c.sub_crs_list if _base(x).is_vertical), None) if c.is_compound else None
 
 
 def _height_not_metric(file_info) -> bool:

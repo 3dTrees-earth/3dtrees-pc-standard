@@ -132,3 +132,49 @@ def test_user_defined_wgs84_ellipsoid_tie_broken_by_area_of_use(tmp_path):
                                                              500000.0, 0.0, 0.9996))])
     i = read(p)
     assert i.epsg == 32617 and any("chose EPSG:32617" in r for r in i.repairs)
+
+
+SWISS = {2057: 6377397.155, 2059: 299.1528128000034, 2061: 0.0, 3082: 2600000.0, 3083: 1200000.0,
+         3088: 7.439583333333, 3089: 46.952405555556, 3093: 1.0, 3094: 90.0, 3096: 90.0}
+
+
+def swiss_las(path, drop=(), **changed):
+    """The GeoKeys of dataset 6979: user-defined, projection 3 (oblique Mercator), no EPSG code."""
+    values = {k: v for k, v in SWISS.items() if k not in drop}
+    values.update({int(k[1:]): v for k, v in changed.items()})
+    short = [(1024, 0, 1, 1), (2048, 0, 1, 32767), (2050, 0, 1, 32767), (2054, 0, 1, 9102), (3072, 0, 1, 32767),
+             (3075, 0, 1, 3), (3076, 0, 1, 9001), (4099, 0, 1, 9001)]
+    keys = sorted(short + [(k, 34736, 1, i) for i, k in enumerate(values)])
+    lv03 = values.get(3082) == 600000.0
+    return make_las(path, pf=3, epsg=None, x0=625340 if lv03 else 2625340, y0=254120 if lv03 else 1254120, vlrs=[
+        laspy.VLR("LASF_Projection", 34735, "", geokeys(*keys)),
+        laspy.VLR("LASF_Projection", 34736, "", struct.pack(f"<{len(values)}d", *values.values()))])
+
+
+@pytest.mark.parametrize("change, epsg", [
+    ({}, 2056),
+    (dict(k3082=600000.0, k3083=200000.0), 21781),
+    (dict(drop=(3082, 3083, 3096), k3090=2600000.0, k3091=1200000.0), 2056),  # dataset 6980's keys
+])
+def test_swiss_oblique_mercator_geokeys(tmp_path, change, epsg):
+    i = read(swiss_las(tmp_path / "a.las", **change))
+    assert (i.source, i.epsg) == ("file_geokeys", epsg)
+
+
+@pytest.mark.parametrize("change", [
+    dict(k3082=2600001.0), dict(k3089=46.9534), dict(k3093=0.9999), dict(k2057=6378137.0, k2059=298.257223563),
+    dict(k3094=45.0), dict(k3096=45.0), dict(k2061=7.439583333333), dict(drop=(3088,)), dict(drop=(3082,)),
+])
+def test_other_oblique_mercator_geokeys_stay_unread(tmp_path, change):
+    # pyproj proposes Swiss EPSG codes (confidence 25) for the first ones, which would misplace the points
+    assert read(swiss_las(tmp_path / "a.las", **change)) is None
+
+
+@pytest.mark.parametrize("flags, source", [((), "file_geokeys"), (("--source-crs", "EPSG:2056"), "source_crs")])
+def test_swiss_geokeys_end_to_end(tmp_path, flags, source):
+    out = tmp_path / "o"
+    assert run_tool(swiss_las(tmp_path / "a.las"), out, *flags) == 0
+    meta = json.load(open(out / "a.json"))
+    assert (meta["crs"]["source"], meta["crs"]["epsg"]) == (source, 2056)
+    assert meta["after_standardization"]["bbox"] == meta["before_standardization"]["bbox"]
+    assert os.path.exists(out / "a_convex_hull_wgs84.GeoJSON")

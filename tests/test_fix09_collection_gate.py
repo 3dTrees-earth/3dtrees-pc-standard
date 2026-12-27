@@ -1,5 +1,6 @@
 """Fix 9 (3DT-2273, 3DT-1737): collection gate on the standardized outputs."""
 import json
+import re
 
 import pyproj
 import pytest
@@ -116,3 +117,37 @@ def test_gate_requires_target_datum_in_metres_even_for_a_feet_target(tmp_path):
     out = tmp_path / "msl"
     assert run_tool(tiles, out, "--target-crs", "EPSG:26918+5714", method="collection") == 1
     assert "target's height system" in summary(out)["gate"]["errors"][0]
+
+
+def grid_wkt(code, grid="de_bkg_GCG2016.tif"):
+    """The WKT as DJI Terra writes it: the VERT_DATUM names its geoid grid."""
+    w = pyproj.CRS(f"EPSG:{code}").to_wkt("WKT1_GDAL")
+    out = re.sub(r'(VERT_DATUM\["[^"]*",\d+)', rf'\1,EXTENSION["PROJ4_GRIDS","{grid}"]', w)
+    assert "PROJ4_GRIDS" in out
+    return out
+
+
+def grid_tiles(tmp_path, *wkts):
+    tiles = tmp_path / "tiles"
+    tiles.mkdir()
+    for i, w in enumerate(wkts):
+        make_las(tiles / f"t{i}.las", pf=7, version="1.4", n=40, x0=413000 + 20 * i, wkt=w, wkt_bit=False)
+    return tiles
+
+
+@pytest.mark.parametrize("flags", [(), ("--source-crs", "25832"), ("--source-crs", "EPSG:25832+7837")])
+def test_gate_accepts_one_height_system_with_a_geoid_grid(tmp_path, flags):
+    # dataset 3236: the grid makes pyproj read a BoundCRS, whose datum is None
+    plain = pyproj.CRS("EPSG:25832+7837").to_wkt("WKT1_GDAL")
+    tiles = grid_tiles(tmp_path, grid_wkt("25832+7837"), grid_wkt("25832+7837"), plain)
+    out = tmp_path / "o"
+    assert run_tool(tiles, out, *flags, method="collection") == 0
+    assert summary(out)["gate"] == {"passed": True, "errors": [], "warnings": [], "tiles_far_from_others": []}
+
+
+def test_gate_rejects_different_height_systems_with_a_geoid_grid(tmp_path):
+    tiles = grid_tiles(tmp_path, grid_wkt("25832+7837"), grid_wkt("25832+5783"))  # DHHN2016, DHHN92
+    out = tmp_path / "o"
+    assert run_tool(tiles, out, method="collection") == 1
+    error, = summary(out)["gate"]["errors"]
+    assert "do not share one height system" in error

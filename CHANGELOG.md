@@ -33,6 +33,11 @@
   until the new LAZ, hull and metadata are complete.
 
 ### Fixed
+- Tiles whose WKT names a geoid grid (`EXTENSION["PROJ4_GRIDS",…]` in the `VERT_DATUM`) failed the collection
+  gate with "do not share one height system" although their height systems were the same (dataset 3236). A given
+  CRS with that same height system was refused for the same reason.
+- User-defined GeoKeys with the Swiss oblique Mercator (LV95, LV03) are recognised when all parameters equal the
+  EPSG definition. Such files became local, and `--source-crs EPSG:2056` was refused (dataset 6979).
 - Converted input (Earth-centred, degrees, feet): the WGS 84 hull and the point density now come from the
   converted coordinates. An Earth-centred file's hull lay on the equator (dataset 3452); the density of degree
   input was 1e10-1e14 points/m2 and of US-feet input points/ft2 (false low-density warning).

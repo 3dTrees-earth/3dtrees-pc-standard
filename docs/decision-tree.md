@@ -43,6 +43,7 @@ If `--source-crs` or `--target-crs` is given:
 2. **GeoKeys EPSG**: ProjectedCSType 3072, else GeographicType 2048 when the model type is geographic/geocentric.
    - WKT bit set but the WKT record is empty → repair "The WKT bit is set but the WKT record is empty or missing; used the GeoKeys."
 3. **User-defined GeoKeys** (3072 = 32767): rebuilt from 3075 (TM, Mercator, LCC 1SP/2SP, Albers) and parameters 3078–3092, units 3076, datum 2048 or ellipsoid 2057/2059.
+   - Oblique Mercator (3075 = 3) only in the Swiss form (azimuth 90°, metres; LV95, LV03) and only when all parameters equal an EPSG definition; otherwise not used.
    - Repair "Rebuilt the user-defined GeoKeys projection from its parameters."
    - Used when identified as EPSG; otherwise kept as a last resort after step 4 below.
 4. **GeoTIFF citation** (3073, 1026, 2049) matching an EPSG CRS name → repair "Took the CRS from the GeoTIFF citation "…"."
